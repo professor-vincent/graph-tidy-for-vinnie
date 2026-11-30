@@ -369,14 +369,42 @@ namespace
 			return Block;
 		}
 
+		/** Y of the exec wire through Node (its first exec input pin, else its first exec output), or -1 if it has none. */
+		float ExecWireY(UEdGraphNode* Node)
+		{
+			for (const EEdGraphPinDirection Direction : {EGPD_Input, EGPD_Output})
+			{
+				for (UEdGraphPin* Pin : Node->Pins)
+				{
+					if (IsShownPin(Pin) && IsExecPin(Pin) && Pin->Direction == Direction)
+					{
+						return PinY(Node, Pin);
+					}
+				}
+			}
+			return -1.f;
+		}
+
 		/**
 		 * An exec node at (0,0): its data inputs to its left, then each exec output's target to its right.
 		 * The first target lines up with the exec wire; later targets (branches) stack below the previous one.
+		 * With bDataBelowExecLine the data block drops to its own level under the exec wire, kept whole, so the exec
+		 * line stays clear and a variable feeding several pins shows its fan-out.
 		 */
 		FBlock LayoutExec(UEdGraphNode* Node)
 		{
 			FBlock Block = PlaceSingle(Node);
-			Merge(Block, LayoutDataInputs(Node, -Settings->DataSpacingX));
+			FBlock Data = LayoutDataInputs(Node, -Settings->DataSpacingX);
+			if (Settings->bDataBelowExecLine && Data.Box.bIsValid)
+			{
+				const float WireY = ExecWireY(Node);
+				const double LaneTop = WireY + Settings->DataLevelOffsetY;
+				if (WireY >= 0.f && Data.Box.Min.Y < LaneTop)
+				{
+					Translate(Data, FVector2D(0.0, LaneTop - Data.Box.Min.Y));
+				}
+			}
+			Merge(Block, Data);
 
 			const FVector2D NodeSize = Size(Node);
 			bool bAny = false;
@@ -554,10 +582,12 @@ namespace
 		// ---- shared getters ----
 
 		/**
-		 * A pure variable getter or Self node wired to several nodes gets one copy per extra node, so each copy can sit
-		 * next to its user. The original keeps the user nearest to it. Getters with a wired input (another object's variable) are left alone.
+		 * A pure variable getter or Self node wired into several chains gets one copy per chain, so no wire crosses from
+		 * one chain to another. Users inside one chain keep sharing one getter, so the fan-out stays visible.
+		 * The original stays with the chain of the user nearest to it. Users that are in no chain count as a chain each.
+		 * Getters with a wired input (another object's variable) are left alone.
 		 */
-		int32 SplitSharedGetters(const TSet<UEdGraphNode*>& Candidates)
+		int32 SplitSharedGetters(const TSet<UEdGraphNode*>& Candidates, const TMap<UEdGraphNode*, int32>& ChainKeyOf)
 		{
 			if (!Graph->GetSchema() || !Graph->GetSchema()->IsA<UEdGraphSchema_K2>())
 			{
@@ -612,8 +642,30 @@ namespace
 					return FVector2D::DistSquared(From, FVector2D(A.NodePosX, A.NodePosY)) < FVector2D::DistSquared(From, FVector2D(B.NodePosX, B.NodePosY));
 				});
 
+				// Users grouped by chain, nearest user's chain first.
+				TArray<TArray<UEdGraphNode*>> Groups;
+				TMap<int32, int32> GroupOfChain;
+				for (int32 UserIndex = 0; UserIndex < Users.Num(); ++UserIndex)
+				{
+					const int32* Chain = ChainKeyOf.Find(Users[UserIndex]);
+					const int32 Key = Chain ? *Chain : -1 - UserIndex;
+					if (const int32* Group = GroupOfChain.Find(Key))
+					{
+						Groups[*Group].Add(Users[UserIndex]);
+					}
+					else
+					{
+						GroupOfChain.Add(Key, Groups.Num());
+						Groups.Add({Users[UserIndex]});
+					}
+				}
+				if (Groups.Num() <= 1)
+				{
+					continue;
+				}
+
 				Node->Modify();
-				for (int32 Index = 1; Index < Users.Num(); ++Index)
+				for (int32 Index = 1; Index < Groups.Num(); ++Index)
 				{
 					UEdGraphNode* Copy = nullptr;
 					if (Getter)
@@ -646,7 +698,7 @@ namespace
 
 					for (UEdGraphPin* Link : TArray<UEdGraphPin*>(Output->LinkedTo))
 					{
-						if (Link && Link->GetOwningNode() == Users[Index])
+						if (Link && Groups[Index].Contains(Link->GetOwningNode()))
 						{
 							Link->GetOwningNode()->Modify();
 							Output->BreakLinkTo(Link);
@@ -891,7 +943,20 @@ namespace
 			{
 				Candidates = Domain;
 			}
-			Report.GettersSplit = SplitSharedGetters(Candidates);
+			TMap<UEdGraphNode*, int32> ChainKeyOf; // which chain each node belongs to, before anything moves
+			for (int32 Index = 0; Index < Starts.Num(); ++Index)
+			{
+				TSet<UEdGraphNode*> Members;
+				CollectChain(Starts[Index], Members);
+				for (UEdGraphNode* Member : Members)
+				{
+					if (!ChainKeyOf.Contains(Member))
+					{
+						ChainKeyOf.Add(Member, Index);
+					}
+				}
+			}
+			Report.GettersSplit = SplitSharedGetters(Candidates, ChainKeyOf);
 		}
 
 		auto Assign = [this, &Report](const FBlock& Block)

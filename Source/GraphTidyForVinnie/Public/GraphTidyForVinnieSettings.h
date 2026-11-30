@@ -50,8 +50,20 @@ public:
 	bool bPushAsideUnselected = true;
 
 	/**
-	 * Blueprint graphs only: a pure variable getter (or Self node) that feeds several nodes is split into one getter per node,
-	 * placed next to that node. This removes long wires across the graph. Logic is unchanged: pure getters have no side effects.
+	 * Data (pure) nodes go on their own level below the exec wire instead of on the exec line, so the exec line stays
+	 * clear and a variable that feeds several pins shows its fan-out.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Layout")
+	bool bDataBelowExecLine = true;
+
+	/** How far below the exec wire the data level starts. */
+	UPROPERTY(config, EditAnywhere, Category = "Layout", meta = (ClampMin = "0", ClampMax = "400", EditCondition = "bDataBelowExecLine"))
+	float DataLevelOffsetY = 60.f;
+
+	/**
+	 * Blueprint graphs only: a pure variable getter (or Self node) used by several chains is split into one getter per
+	 * chain, placed with that chain. This removes long wires from one chain to another. Inside one chain the getter
+	 * stays shared. Logic is unchanged: pure getters have no side effects.
 	 */
 	UPROPERTY(config, EditAnywhere, Category = "Blueprint")
 	bool bSplitSharedGetters = true;

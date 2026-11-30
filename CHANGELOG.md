@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 (2026-11-30)
+
+- Data nodes go on their own level below the exec wire instead of on the exec line. The exec line stays clear, and a
+  variable that feeds several pins shows its fan-out. Settings: Data Below Exec Line (on), Data Level Offset Y (60).
+- Shared getters are split per chain instead of per user. Inside one chain a variable stays one getter wired to all
+  its pins; it is only copied when another chain uses it too.
+
 ## 0.2.0 (2026-11-30)
 
 - Alt+F now makes room. When the formatted chains grow over nodes that were not selected, those nodes and every node

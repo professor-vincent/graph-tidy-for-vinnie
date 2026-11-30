@@ -37,12 +37,15 @@ Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > Grap
 
 - An exec chain runs left to right. Each node lines up with the exec wire that enters it.
 - Branches (Branch, Sequence, Switch, ...) stack downward in pin order.
-- Data (pure) nodes sit to the left of the node they feed, lined up with the pin they feed.
+- Data (pure) nodes sit to the left of the node they feed, on their own level below the exec wire, so the exec line
+  stays clear and a variable that feeds several pins shows its fan-out. Inside a data group, each node lines up with
+  the pin it feeds. Turn the level off with Data Below Exec Line, or change its depth with Data Level Offset Y.
 - A node reached by two wires is placed once, at the first wire. The second wire can run backward.
 - Comment boxes are resized to wrap the nodes they held before. A comment box that held nodes from several chains is
   left as it was, because the chains now sit apart.
-- Blueprint graphs: a pure variable getter or Self node wired to several nodes is split into one copy per node, so each
-  copy sits next to its user. Turn this off with Split Shared Getters in the settings.
+- Blueprint graphs: a pure variable getter or Self node used by several chains is split into one copy per chain, so no
+  wire runs from one chain to another. Inside one chain it stays a single shared getter. Turn this off with Split
+  Shared Getters in the settings.
 - Alt+F makes room: when the formatted chains grow over nodes that were not selected, those nodes and every node below
   them in the same columns move down together, below the chains. Their own layout stays as it was, and comment boxes
   around them move with them. Turn this off with Push Aside Unselected in the settings.
@@ -53,6 +56,7 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 
 - spacing between exec nodes, branches, data nodes and chains;
 - comment padding and comment refit;
+- data level below the exec wire, and its offset;
 - getter split;
 - push aside unselected nodes.
 
