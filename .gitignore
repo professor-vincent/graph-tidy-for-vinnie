@@ -1,0 +1,16 @@
+# Unreal build output. The plugin DLL in Binaries/Win64 is committed on purpose, so a downloaded copy
+# works without a compiler; debug symbols and intermediate files are not.
+Intermediate/
+Saved/
+DerivedDataCache/
+Build/
+*.pdb
+
+# IDE
+.vs/
+.idea/
+*.sln
+*.suo
+*.user
+*.VC.db
+*.opensdf

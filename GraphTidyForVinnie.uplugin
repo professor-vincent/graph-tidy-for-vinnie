@@ -1,0 +1,20 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "GraphTidyForVinnie",
+	"Description": "Auto-formats Blueprint graphs (event graphs, functions, macros) and other node graphs. Editor only: nothing ships with the game.",
+	"Category": "Editor",
+	"CreatedBy": "Outgunned Studio",
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "GraphTidyForVinnie",
+			"Type": "Editor",
+			"LoadingPhase": "PostEngineInit",
+			"PlatformAllowList": [ "Win64", "Mac", "Linux" ]
+		}
+	]
+}

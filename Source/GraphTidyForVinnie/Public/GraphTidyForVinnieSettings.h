@@ -1,0 +1,50 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Engine/DeveloperSettings.h"
+#include "GraphTidyForVinnieSettings.generated.h"
+
+/** Editor Preferences > Plugins > GraphTidyForVinnie. Spacing is in graph units (1 unit = 1 pixel at 1:1 zoom). */
+UCLASS(config = EditorPerProjectUserSettings, meta = (DisplayName = "GraphTidyForVinnie"))
+class GRAPHTIDYFORVINNIE_API UGraphTidyForVinnieSettings : public UDeveloperSettings
+{
+	GENERATED_BODY()
+
+public:
+	virtual FName GetCategoryName() const override { return TEXT("Plugins"); }
+
+	/** Horizontal gap between an exec node and the next exec node (or the data nodes in front of it). */
+	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "400"))
+	float ExecSpacingX = 60.f;
+
+	/** Vertical gap between stacked branches of one chain. */
+	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "400"))
+	float BranchSpacingY = 40.f;
+
+	/** Horizontal gap between a data (pure) node and the node it feeds. */
+	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "400"))
+	float DataSpacingX = 40.f;
+
+	/** Vertical gap between stacked data nodes. */
+	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "400"))
+	float DataSpacingY = 16.f;
+
+	/** Vertical gap between separate event chains when the whole graph is formatted. */
+	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "2000"))
+	float ChainSpacingY = 160.f;
+
+	/** Padding around nodes when a comment box is refitted. */
+	UPROPERTY(config, EditAnywhere, Category = "Comments", meta = (ClampMin = "0", ClampMax = "200"))
+	float CommentPadding = 30.f;
+
+	/** Resize comment boxes so they wrap the nodes they held before formatting. */
+	UPROPERTY(config, EditAnywhere, Category = "Comments")
+	bool bRefitComments = true;
+
+	/**
+	 * Blueprint graphs only: a pure variable getter (or Self node) that feeds several nodes is split into one getter per node,
+	 * placed next to that node. This removes long wires across the graph. Logic is unchanged: pure getters have no side effects.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Blueprint")
+	bool bSplitSharedGetters = true;
+};

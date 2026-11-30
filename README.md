@@ -1,0 +1,100 @@
+# GraphTidyForVinnie
+
+Editor plugin for Unreal Engine 5.8 that formats Blueprint graphs with one hotkey. It only moves nodes and (optionally)
+splits shared variable getters, so it never changes what a graph does. It is editor only: nothing from it ships in a
+packaged game.
+
+## Install
+
+The repository is the plugin folder, with the compiled editor DLL for UE 5.8 (Win64) included.
+It works in Blueprint-only and C++ projects, and no compiler is needed.
+
+1. Close the editor.
+2. Get the files, either way:
+   - **Download:** Code > Download ZIP, then unzip it into `<YourProject>/Plugins/`.
+   - **Clone:** `git clone <repository url> "<YourProject>/Plugins/GraphTidyForVinnie"`
+3. Check that you have `<YourProject>/Plugins/<folder>/GraphTidyForVinnie.uplugin`. Create the `Plugins` folder if it
+   does not exist. The folder name does not matter (`GraphTidyForVinnie-main` from a download works).
+4. Open the project. The plugin is enabled by default. Check under Edit > Plugins > Editor > GraphTidyForVinnie.
+
+To install it for every project, put the folder in `<Engine>/Engine/Plugins/Marketplace/` instead.
+
+Another engine version: open a C++ project and accept the rebuild prompt, or run `Scripts/Build.ps1` (below).
+
+## Use
+
+Hover the mouse over a graph (event graph, function, macro), then:
+
+| Shortcut | Action |
+|---|---|
+| Alt+F | Format the chains that hold the selected nodes. The top chain's first node stays where it is. The other selected chains stack below it with a gap. |
+| Alt+Shift+F | Format the whole graph. Chains are stacked in one column, in their old top-to-bottom order. |
+
+A notification reports how many nodes moved. Ctrl+Z undoes a format in one step.
+Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > GraphTidyForVinnie.
+
+## Layout rules
+
+- An exec chain runs left to right. Each node lines up with the exec wire that enters it.
+- Branches (Branch, Sequence, Switch, ...) stack downward in pin order.
+- Data (pure) nodes sit to the left of the node they feed, lined up with the pin they feed.
+- A node reached by two wires is placed once, at the first wire. The second wire can run backward.
+- Comment boxes are resized to wrap the nodes they held before. A comment box that held nodes from several chains is
+  left as it was, because the chains now sit apart.
+- Blueprint graphs: a pure variable getter or Self node wired to several nodes is split into one copy per node, so each
+  copy sits next to its user. Turn this off with Split Shared Getters in the settings.
+
+## Settings
+
+Editor Preferences > Plugins > GraphTidyForVinnie:
+
+- spacing between exec nodes, branches, data nodes and chains;
+- comment padding and comment refit;
+- getter split.
+
+## Known limits
+
+- No reroute nodes are added. A wire to a node that another chain placed can run backward across the graph.
+- Real node sizes come from the open editor tab. When the view is zoomed far out, the plugin zooms to 1:1 for 3 frames,
+  measures, formats, and restores the view.
+- Format Whole Graph stacks every chain in one column. Very large event graphs become tall.
+- Nodes outside the selection are not pushed aside, so stacked chains can cover them.
+- Anim graphs, material graphs and other graph types use the same data-node rules. They were not tuned.
+
+## Script access
+
+The same code is available from editor Python and Editor Utility Blueprints:
+
+```python
+graph = unreal.BlueprintEditorLibrary.find_event_graph(blueprint)
+unreal.GraphTidyForVinnieLibrary.format_graph(graph)                 # whole graph, returns a report string
+unreal.GraphTidyForVinnieLibrary.format_chains(graph, ["K2Node_Event_0"])
+unreal.GraphTidyForVinnieLibrary.count_overlaps(graph)
+unreal.GraphTidyForVinnieLibrary.is_graph_visible(graph)             # True when real node sizes are available
+```
+
+## Rebuild the binaries
+
+```
+powershell -ExecutionPolicy Bypass -File Scripts\Build.ps1 -EnginePath "C:\Program Files\Epic Games\UE_5.8"
+```
+
+The script runs `RunUAT BuildPlugin` for Win64 and copies the new DLL into `Binaries/Win64`.
+
+## Repository layout
+
+```
+GraphTidyForVinnie.uplugin   plugin descriptor (the repository root is the plugin folder)
+Binaries/Win64/              compiled editor DLL for UE 5.8
+Source/GraphTidyForVinnie/   editor module
+  Private/...Formatter.*     layout engine
+  Private/...Module.cpp      hotkeys (input pre-processor) and commands
+  Public/...Settings.h       Editor Preferences page
+  Public/...Library.h        script functions
+Config/FilterPlugin.ini      extra files for packaging
+Scripts/Build.ps1            rebuilds Binaries/Win64
+```
+
+## License
+
+MIT. Free to use, change and share, in personal and commercial projects. See [LICENSE](LICENSE).
