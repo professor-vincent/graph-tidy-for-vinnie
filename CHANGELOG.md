@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 (2026-11-30)
+
+- Overlaps fixed at the root. The editor only lays out nodes that are on screen, so off-screen nodes kept an old size,
+  often from a zoomed-out view where pin names are hidden. Every node is now laid out again at full detail and 1:1
+  scale before it is measured, on screen or not.
+- Merge-aware placement. A node reached by several exec wires of the same chain is placed right of all of them, so no
+  exec wire loops backward. Setting: Merge Aware Placement (on).
+- Comment follows its chain. A comment that held a chain's first node, and is the only comment on that chain, now wraps
+  the whole formatted chain. Setting: Comment Follows Chain (on).
+
 ## 0.2.2 (2026-11-30)
 
 - Fewer overlaps. Node sizes are always measured at 1:1 zoom; before, formatting while zoomed out measured text too

@@ -20,6 +20,7 @@ public class GraphTidyForVinnie : ModuleRules
 			"SlateCore",
 			"UnrealEd",
 			"GraphEditor",
+			"KismetWidgets",
 			"BlueprintGraph",
 			"DeveloperSettings",
 		});

@@ -20,6 +20,7 @@
 #include "SGraphNode.h"
 #include "SGraphPanel.h"
 #include "SGraphPin.h"
+#include "SLevelOfDetailBranchNode.h"
 #include "ScopedTransaction.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
@@ -33,6 +34,7 @@ namespace
 {
 	const FName ExecCategory(TEXT("exec"));
 	const FName GraphPanelType(TEXT("SGraphPanel"));
+	const FName LevelOfDetailType(TEXT("SLevelOfDetailBranchNode"));
 
 	bool IsComment(const UEdGraphNode* Node) { return Node->IsA<UEdGraphNode_Comment>(); }
 	bool IsShownPin(const UEdGraphPin* Pin) { return Pin && !Pin->bHidden; }
@@ -134,6 +136,35 @@ namespace
 			return FVector2D(Width, Height);
 		}
 
+		/**
+		 * A graph panel only lays out the nodes that are on screen (UE 5.8 SNodePanel: GetVisibleChildren), so an off-screen
+		 * node keeps the size it had when it was last drawn, often a zoomed-out size with pin names and titles collapsed.
+		 * Switch its level-of-detail parts to what the panel's current zoom wants (1:1 during a hotkey run), then lay it
+		 * out again at scale 1, so GetDesiredSize and the pin rows are fresh.
+		 */
+		static void RefreshLayout(const TSharedRef<SWidget>& Widget)
+		{
+			RefreshLevelOfDetail(Widget, 0);
+			Widget->SlatePrepass(1.0f);
+		}
+
+		static void RefreshLevelOfDetail(const TSharedRef<SWidget>& Widget, int32 Depth)
+		{
+			if (Widget->GetType() == LevelOfDetailType)
+			{
+				StaticCastSharedRef<SLevelOfDetailBranchNode>(Widget)->RefreshLODSlotContent();
+			}
+			if (Depth > 64)
+			{
+				return;
+			}
+			FChildren* Children = Widget->GetChildren();
+			for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
+			{
+				RefreshLevelOfDetail(Children->GetChildAt(Index), Depth + 1);
+			}
+		}
+
 		FVector2D Size(UEdGraphNode* Node)
 		{
 			if (const FVector2D* Cached = SizeCache.Find(Node))
@@ -143,6 +174,7 @@ namespace
 			FVector2D Result = FVector2D::ZeroVector;
 			if (TSharedPtr<SGraphNode> Widget = WidgetFor(Node))
 			{
+				RefreshLayout(Widget.ToSharedRef());
 				Result = Widget->GetDesiredSize();
 			}
 			if (Result.X < 1.0 || Result.Y < 1.0)
@@ -436,6 +468,93 @@ namespace
 					bAny = true;
 					Merge(Block, Sub);
 				}
+			}
+			SubtreeOf.Add(Node, TSet<UEdGraphNode*>(Block.Nodes));
+			return Block;
+		}
+
+		TMap<UEdGraphNode*, TSet<UEdGraphNode*>> SubtreeOf; // exec node -> every node placed as part of its block
+
+		/**
+		 * A node with exec wires from several nodes of the chain (Branch paths joining again, a Sequence output looping
+		 * into a shared tail) was placed after the first wire only, so the other wires ran backward. Move it, with its
+		 * whole block, right of every node that feeds it. The block keeps its rows, so nothing it passes can collide:
+		 * in this layout each block owns its own band of rows to the right of where it starts.
+		 * Wires from inside the node's own block are loops back to it and are ignored.
+		 */
+		void FixMerges(FBlock& Block)
+		{
+			const TSet<UEdGraphNode*> InBlock(Block.Nodes);
+			for (int32 Iteration = 0; Iteration < 16; ++Iteration)
+			{
+				bool bChanged = false;
+				for (UEdGraphNode* Node : Block.Nodes)
+				{
+					const TSet<UEdGraphNode*>* Subtree = SubtreeOf.Find(Node);
+					if (!Subtree)
+					{
+						continue;
+					}
+					int32 Feeders = 0;
+					double NeedX = -TNumericLimits<double>::Max();
+					for (UEdGraphPin* Pin : Node->Pins)
+					{
+						if (!IsShownPin(Pin) || Pin->Direction != EGPD_Input || !IsExecPin(Pin))
+						{
+							continue;
+						}
+						for (UEdGraphPin* Link : Pin->LinkedTo)
+						{
+							UEdGraphNode* Feeder = Link ? Link->GetOwningNode() : nullptr;
+							if (!Feeder || !InBlock.Contains(Feeder) || Subtree->Contains(Feeder))
+							{
+								continue;
+							}
+							++Feeders;
+							NeedX = FMath::Max(NeedX, Pos[Feeder].X + Size(Feeder).X + Settings->ExecSpacingX);
+						}
+					}
+					if (Feeders < 2)
+					{
+						continue; // a single feeder already placed it
+					}
+					double BlockLeft = TNumericLimits<double>::Max();
+					for (UEdGraphNode* Member : *Subtree)
+					{
+						BlockLeft = FMath::Min(BlockLeft, Pos[Member].X);
+					}
+					const double Delta = NeedX - BlockLeft;
+					if (Delta > 0.5)
+					{
+						for (UEdGraphNode* Member : *Subtree)
+						{
+							Pos[Member].X += Delta;
+						}
+						bChanged = true;
+					}
+				}
+				if (!bChanged)
+				{
+					break;
+				}
+			}
+			Block.Box = FBox2D(ForceInit);
+			for (UEdGraphNode* Node : Block.Nodes)
+			{
+				Block.Box += FBox2D(Pos[Node], Pos[Node] + Size(Node));
+			}
+		}
+
+		FBlock LayoutChain(UEdGraphNode* Start)
+		{
+			if (!IsExecNode(Start))
+			{
+				return LayoutDataRoot(Start);
+			}
+			FBlock Block = LayoutExec(Start);
+			if (Settings->bMergeAwarePlacement)
+			{
+				FixMerges(Block);
 			}
 			return Block;
 		}
@@ -752,8 +871,27 @@ namespace
 			}
 		}
 
+		TArray<TArray<UEdGraphNode*>> ChainMembers;        // chain index -> its nodes; [0] is the chain's first node
+
 		void RefitComments(FReport& Report)
 		{
+			TMap<int32, int32> CommentsPerChain;
+			for (const FCommentInfo& Info : Comments)
+			{
+				TSet<int32> Touched;
+				for (UEdGraphNode* Node : Info.Inside)
+				{
+					if (const int32* Chain = ChainOf.Find(Node))
+					{
+						Touched.Add(*Chain);
+					}
+				}
+				for (int32 Chain : Touched)
+				{
+					CommentsPerChain.FindOrAdd(Chain)++;
+				}
+			}
+
 			for (const FCommentInfo& Info : Comments)
 			{
 				bool bTouched = false;
@@ -773,8 +911,18 @@ namespace
 					++Report.CommentsSkipped; // it held nodes of several chains, which now sit apart: a refit would cover the gap
 					continue;
 				}
+				// A comment that held the chain's first node, and is the only comment on that chain, labels the whole
+				// chain: wrap all of it, not only the nodes it happened to cover before.
+				const TArray<UEdGraphNode*>* Wrap = &Info.Inside;
+				const int32 Chain = *Chains.CreateConstIterator();
+				if (Settings->bCommentFollowsChain && ChainMembers.IsValidIndex(Chain) && Info.Inside.Contains(ChainMembers[Chain][0])
+					&& CommentsPerChain.FindRef(Chain) == 1)
+				{
+					Wrap = &ChainMembers[Chain];
+				}
+
 				FBox2D Union(ForceInit);
-				for (UEdGraphNode* Node : Info.Inside)
+				for (UEdGraphNode* Node : *Wrap)
 				{
 					Union += FBox2D(FVector2D(Node->NodePosX, Node->NodePosY), FVector2D(Node->NodePosX, Node->NodePosY) + Size(Node));
 				}
@@ -968,6 +1116,7 @@ namespace
 			{
 				ChainOf.Add(Node, Report.Chains);
 			}
+			ChainMembers.Add(Block.Nodes);
 			++Report.Chains;
 		};
 
@@ -990,7 +1139,7 @@ namespace
 				{
 					continue;
 				}
-				FBlock Block = IsExecNode(Start) ? LayoutExec(Start) : LayoutDataRoot(Start);
+				FBlock Block = LayoutChain(Start);
 				if (bFirst)
 				{
 					Translate(Block, Original[Start] - Pos[Start]);
@@ -1028,14 +1177,14 @@ namespace
 			{
 				if (!Placed.Contains(Start))
 				{
-					Stack(LayoutExec(Start), Settings->ChainSpacingY);
+					Stack(LayoutChain(Start), Settings->ChainSpacingY);
 				}
 			}
 			for (UEdGraphNode* Node : ByPosition) // exec loops with no start node
 			{
 				if (!Placed.Contains(Node) && IsExecNode(Node))
 				{
-					Stack(LayoutExec(Node), Settings->ChainSpacingY);
+					Stack(LayoutChain(Node), Settings->ChainSpacingY);
 				}
 			}
 			for (UEdGraphNode* Node : ByPosition) // data trees with no exec consumer, last node first

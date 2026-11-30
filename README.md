@@ -40,9 +40,11 @@ Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > Grap
 - Data (pure) nodes sit to the left of the node they feed, on their own level below the exec wire, so the exec line
   stays clear and a variable that feeds several pins shows its fan-out. Inside a data group, each node lines up with
   the pin it feeds. Turn the level off with Data Below Exec Line, or change its depth with Data Level Offset Y.
-- A node reached by two wires is placed once, at the first wire. The second wire can run backward.
-- Comment boxes are resized to wrap the nodes they held before. A comment box that held nodes from several chains is
-  left as it was, because the chains now sit apart.
+- A node reached by several exec wires of the same chain (Branch paths joining again) is placed right of all of them,
+  so every exec wire runs forward. Turn this off with Merge Aware Placement.
+- Comment boxes are resized to wrap the nodes they held before. A comment that held a chain's first node, and is the
+  only comment on that chain, wraps the whole formatted chain (Comment Follows Chain). A comment box that held nodes
+  from several chains is left as it was, because the chains now sit apart.
 - Blueprint graphs: a pure variable getter or Self node used by several chains is split into one copy per chain, so no
   wire runs from one chain to another. Inside one chain it stays a single shared getter. Turn this off with Split
   Shared Getters in the settings.
@@ -55,7 +57,9 @@ Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > Grap
 Editor Preferences > Plugins > GraphTidyForVinnie:
 
 - spacing between exec nodes, branches, data nodes and chains;
-- comment padding and comment refit;
+- node margin;
+- comment padding, comment refit, comment follows chain;
+- merge-aware placement;
 - data level below the exec wire, and its offset;
 - getter split;
 - push aside unselected nodes.
@@ -63,9 +67,9 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 ## Known limits
 
 - No reroute nodes are added. A wire to a node that another chain placed can run backward across the graph.
-- Real node sizes come from the open editor tab, measured at 1:1 zoom. When the view is zoomed in or out, the plugin
-  zooms to 1:1 for a few frames, formats, re-checks the result once or twice with fresh sizes, and restores the view.
-  The view briefly jumps while this happens.
+- Real node sizes come from the open editor tab. Every node, on screen or not, is laid out again at full detail and
+  1:1 scale before it is measured. When the view is zoomed in or out, the plugin zooms to 1:1 for a few frames,
+  formats, re-checks the result once or twice, and restores the view. The view briefly jumps while this happens.
 - Format Whole Graph stacks every chain in one column. Very large event graphs become tall.
 - Anim graphs, material graphs and other graph types use the same data-node rules. They were not tuned.
 

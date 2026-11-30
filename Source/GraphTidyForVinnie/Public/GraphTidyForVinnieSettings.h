@@ -49,6 +49,20 @@ public:
 	bool bRefitComments = true;
 
 	/**
+	 * A comment box that held a chain's first node (usually the event), and is the only comment on that chain, is
+	 * refitted around the whole formatted chain instead of only the nodes it covered before.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Comments", meta = (EditCondition = "bRefitComments"))
+	bool bCommentFollowsChain = true;
+
+	/**
+	 * A node with exec wires from several nodes (Branch paths joining again, a shared tail) is placed right of all of
+	 * them, so every exec wire runs forward. Off: it is placed after the first wire only.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Layout")
+	bool bMergeAwarePlacement = true;
+
+	/**
 	 * Format Selected Chain: when the formatted chains grow over nodes that were not selected, move those nodes
 	 * (and every node below them in the same columns) down by one shared amount, so nothing overlaps and their own
 	 * layout is kept.
