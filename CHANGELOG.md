@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 (2026-11-30)
+
+- Alt+F now makes room. When the formatted chains grow over nodes that were not selected, those nodes and every node
+  below them in the same columns move down together, below the chains, with their own layout kept. Comment boxes
+  around only those nodes move with them. Setting: Push Aside Unselected (on by default).
+- The notification reports how many nodes were pushed down.
+- Straight wires on the first pass. Pin heights are now read from each node widget's own layout, so nodes that were
+  off screen line up as well. Before, they used estimated pin heights and needed a second format to straighten.
+
 ## 0.1.0 (2026-11-30)
 
 First release, Unreal Engine 5.8, Win64.

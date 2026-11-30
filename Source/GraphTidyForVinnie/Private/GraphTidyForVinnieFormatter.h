@@ -11,6 +11,7 @@ namespace GraphTidyForVinnie
 	struct FReport
 	{
 		int32 NodesMoved = 0;
+		int32 NodesPushed = 0;   // unselected nodes moved down to make room (Format Selected Chain)
 		int32 Chains = 0;
 		int32 GettersSplit = 0;
 		int32 CommentsRefit = 0;

@@ -14,6 +14,8 @@
 #include "K2Node_Self.h"
 #include "K2Node_VariableGet.h"
 #include "Kismet2/BlueprintEditorUtils.h"
+#include "Layout/ArrangedWidget.h"
+#include "Layout/Geometry.h"
 #include "SGraphNode.h"
 #include "SGraphPanel.h"
 #include "SGraphPin.h"
@@ -151,9 +153,95 @@ namespace
 			return Result;
 		}
 
+		TMap<UEdGraphNode*, TMap<FString, float>> PinLayout; // node -> "direction:pin name" -> pin centre Y
+
+		static FString PinKey(const UEdGraphPin* Pin)
+		{
+			return FString::Printf(TEXT("%d:%s"), static_cast<int32>(Pin->Direction), *Pin->PinName.ToString());
+		}
+
+		/**
+		 * Lays the node widget out on its own (root geometry at its desired size) and reads where each pin row lands.
+		 * This works for nodes that are off screen too. The pin offsets the panel caches are only updated for nodes
+		 * that were drawn, so on a big graph most of them would be missing or stale.
+		 */
+		const TMap<FString, float>& MeasurePins(UEdGraphNode* Node)
+		{
+			if (const TMap<FString, float>* Found = PinLayout.Find(Node))
+			{
+				return *Found;
+			}
+			TMap<FString, float>& Out = PinLayout.Add(Node);
+			UEdGraphNode* const* Proxy = SizeProxy.Find(Node);
+			UEdGraphNode* WidgetNode = Proxy ? *Proxy : Node;
+			TSharedPtr<SGraphNode> Widget = WidgetFor(Node);
+			if (!Widget.IsValid())
+			{
+				return Out;
+			}
+			const FVector2D DesiredSize = Widget->GetDesiredSize();
+			if (DesiredSize.X < 1.0 || DesiredSize.Y < 1.0)
+			{
+				return Out;
+			}
+
+			TSet<TSharedRef<SWidget>> PinWidgets;
+			TMap<TSharedRef<SWidget>, FString> KeyOf;
+			for (UEdGraphPin* Pin : WidgetNode->Pins)
+			{
+				if (!IsShownPin(Pin))
+				{
+					continue;
+				}
+				if (TSharedPtr<SGraphPin> PinWidget = Widget->FindWidgetForPin(Pin))
+				{
+					PinWidgets.Add(PinWidget.ToSharedRef());
+					KeyOf.Add(PinWidget.ToSharedRef(), PinKey(Pin));
+				}
+			}
+			if (PinWidgets.IsEmpty())
+			{
+				return Out;
+			}
+
+			FindPinRows(Widget.ToSharedRef(), FGeometry::MakeRoot(DesiredSize, FSlateLayoutTransform()), KeyOf, DesiredSize.Y, Out, 0);
+			return Out;
+		}
+
+		/** Walks the widget tree with ArrangeChildren and records the vertical centre of each pin widget it meets. */
+		static void FindPinRows(const TSharedRef<SWidget>& Widget, const FGeometry& Geometry, const TMap<TSharedRef<SWidget>, FString>& KeyOf,
+			double NodeHeight, TMap<FString, float>& Out, int32 Depth)
+		{
+			if (Depth > 64 || Out.Num() == KeyOf.Num())
+			{
+				return;
+			}
+			FArrangedChildren Children(EVisibility::Visible);
+			Widget->ArrangeChildren(Geometry, Children);
+			for (int32 Index = 0; Index < Children.Num(); ++Index)
+			{
+				const FArrangedWidget& Child = Children[Index];
+				if (const FString* Key = KeyOf.Find(Child.Widget))
+				{
+					const double Y = FVector2D(Child.Geometry.GetAbsolutePosition()).Y + FVector2D(Child.Geometry.GetLocalSize()).Y * 0.5;
+					if (Y > 0.0 && Y < NodeHeight)
+					{
+						Out.Add(*Key, static_cast<float>(Y));
+					}
+					continue; // nothing to find inside a pin
+				}
+				FindPinRows(Child.Widget, Child.Geometry, KeyOf, NodeHeight, Out, Depth + 1);
+			}
+		}
+
 		/** Pin centre, measured from the node's top edge. */
 		float PinY(UEdGraphNode* Node, UEdGraphPin* Pin)
 		{
+			if (const float* Laid = MeasurePins(Node).Find(PinKey(Pin)))
+			{
+				return *Laid;
+			}
+
 			const FVector2D NodeSize = Size(Node);
 			UEdGraphNode* WidgetNode = Node;
 			UEdGraphPin* WidgetPin = Pin;
@@ -619,12 +707,12 @@ namespace
 				for (UEdGraphNode* Node : Info.Inside)
 				{
 					const int32* Chain = ChainOf.Find(Node);
-					Chains.Add(Chain ? *Chain : INDEX_NONE);
+					Chains.Add(Chain ? *Chain : (Pushed.Contains(Node) ? PushedKey : INDEX_NONE));
 					bTouched |= Moved.Contains(Node); // nothing inside moved: leave the box as the user set it
 				}
-				if (!bTouched)
+				if (!bTouched || (Chains.Num() == 1 && Chains.Contains(PushedKey)))
 				{
-					continue;
+					continue; // a box around pushed nodes only was moved with them in PushAside
 				}
 				if (Chains.Num() > 1)
 				{
@@ -645,6 +733,99 @@ namespace
 				Comment->NodeWidth = FMath::RoundToInt(Union.GetSize().X + 2.0 * Pad);
 				Comment->NodeHeight = FMath::RoundToInt(Union.GetSize().Y + 2.0 * Pad + Title);
 				++Report.CommentsRefit;
+			}
+		}
+
+		// ---- making room ----
+
+		static constexpr int32 PushedKey = -2;
+		TSet<UEdGraphNode*> Pushed;                       // unselected nodes moved down by PushAside
+
+		/**
+		 * Format Selected Chain only: the formatted chains can grow over nodes that were not selected.
+		 * The "line" is the top of the highest unselected node the chains now touch. Every unselected node at or below
+		 * that line, in the columns the chains cover, moves down by the same amount, so it ends up below the chains.
+		 * The columns widen to take in any node that overlaps a moved node sideways, so moved and unmoved nodes never
+		 * collide. One shared offset keeps the moved nodes' own layout as it was. Comment boxes that held only moved
+		 * nodes move with them.
+		 */
+		void PushAside(FReport& Report)
+		{
+			FBox2D Area(ForceInit);
+			for (UEdGraphNode* Node : Placed)
+			{
+				Area += NodeBox(Node);
+			}
+			if (!Area.bIsValid)
+			{
+				return;
+			}
+			const FBox2D Touch = Area.ExpandBy(FVector2D(Settings->DataSpacingX, Settings->BranchSpacingY));
+
+			TArray<UEdGraphNode*> Others;
+			for (UEdGraphNode* Node : Domain)
+			{
+				if (!Placed.Contains(Node))
+				{
+					Others.Add(Node);
+				}
+			}
+
+			double Line = TNumericLimits<double>::Max();
+			for (UEdGraphNode* Node : Others)
+			{
+				const FBox2D Box = NodeBox(Node);
+				if (Box.Intersect(Touch))
+				{
+					Line = FMath::Min(Line, Box.Min.Y);
+				}
+			}
+			if (Line == TNumericLimits<double>::Max())
+			{
+				return; // nothing in the way
+			}
+
+			double SpanMin = Touch.Min.X;
+			double SpanMax = Touch.Max.X;
+			for (bool bGrew = true; bGrew;)
+			{
+				bGrew = false;
+				for (UEdGraphNode* Node : Others)
+				{
+					if (Pushed.Contains(Node))
+					{
+						continue;
+					}
+					const FBox2D Box = NodeBox(Node);
+					if (Box.Min.Y >= Line && Box.Max.X > SpanMin && Box.Min.X < SpanMax)
+					{
+						Pushed.Add(Node);
+						SpanMin = FMath::Min(SpanMin, Box.Min.X);
+						SpanMax = FMath::Max(SpanMax, Box.Max.X);
+						bGrew = true;
+					}
+				}
+			}
+
+			const double Delta = FMath::RoundToDouble(Area.Max.Y + Settings->ChainSpacingY - Line);
+			for (UEdGraphNode* Node : Pushed)
+			{
+				Pos.Add(Node, FVector2D(Node->NodePosX, Node->NodePosY + Delta));
+			}
+			Report.NodesPushed = Pushed.Num();
+
+			for (const FCommentInfo& Info : Comments)
+			{
+				bool bAllPushed = Info.Inside.Num() > 0;
+				for (UEdGraphNode* Node : Info.Inside)
+				{
+					bAllPushed &= Pushed.Contains(Node);
+				}
+				if (bAllPushed)
+				{
+					Info.Comment->Modify();
+					Info.Comment->NodePosY += FMath::RoundToInt(Delta);
+				}
 			}
 		}
 	};
@@ -687,7 +868,8 @@ namespace
 			}
 		}
 
-		if (Settings->bRefitComments)
+		const bool bPushAside = Seeds && Settings->bPushAsideUnselected;
+		if (Settings->bRefitComments || bPushAside)
 		{
 			CaptureComments();
 		}
@@ -754,6 +936,10 @@ namespace
 				Cursor = Block.Box.Max.Y + Settings->ChainSpacingY;
 				Assign(Block);
 			}
+			if (bPushAside)
+			{
+				PushAside(Report);
+			}
 		}
 		else
 		{
@@ -811,7 +997,7 @@ namespace
 				Node->NodePosX = X;
 				Node->NodePosY = Y;
 				Moved.Add(Node);
-				++Report.NodesMoved;
+				Report.NodesMoved += Pushed.Contains(Node) ? 0 : 1; // pushed nodes are counted in NodesPushed
 			}
 		}
 
@@ -820,7 +1006,7 @@ namespace
 			RefitComments(Report);
 		}
 
-		if (Report.NodesMoved == 0 && Report.GettersSplit == 0 && Report.CommentsRefit == 0)
+		if (Report.NodesMoved == 0 && Report.NodesPushed == 0 && Report.GettersSplit == 0 && Report.CommentsRefit == 0)
 		{
 			Transaction.Cancel();
 		}
@@ -901,8 +1087,8 @@ namespace
 
 FString FReport::ToString() const
 {
-	return FString::Printf(TEXT("moved=%d chains=%d getters_split=%d comments_refit=%d comments_skipped=%d overlaps=%d estimated_sizes=%d"),
-		NodesMoved, Chains, GettersSplit, CommentsRefit, CommentsSkipped, Overlaps, EstimatedSizes);
+	return FString::Printf(TEXT("moved=%d pushed=%d chains=%d getters_split=%d comments_refit=%d comments_skipped=%d overlaps=%d estimated_sizes=%d"),
+		NodesMoved, NodesPushed, Chains, GettersSplit, CommentsRefit, CommentsSkipped, Overlaps, EstimatedSizes);
 }
 
 FReport FormatGraph(UEdGraph* Graph, const TSharedPtr<SGraphPanel>& Panel, const TArray<UEdGraphNode*>* Seeds)
@@ -993,6 +1179,10 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 		if (Report.GettersSplit)
 		{
 			Text = FText::Format(LOCTEXT("DoneGetters", "{0}, split {1} shared getters"), Text, Report.GettersSplit);
+		}
+		if (Report.NodesPushed)
+		{
+			Text = FText::Format(LOCTEXT("DonePushed", "{0}, pushed {1} other nodes down to make room"), Text, Report.NodesPushed);
 		}
 		if (Report.CommentsSkipped)
 		{

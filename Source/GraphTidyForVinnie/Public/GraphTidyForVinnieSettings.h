@@ -42,6 +42,14 @@ public:
 	bool bRefitComments = true;
 
 	/**
+	 * Format Selected Chain: when the formatted chains grow over nodes that were not selected, move those nodes
+	 * (and every node below them in the same columns) down by one shared amount, so nothing overlaps and their own
+	 * layout is kept.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Layout")
+	bool bPushAsideUnselected = true;
+
+	/**
 	 * Blueprint graphs only: a pure variable getter (or Self node) that feeds several nodes is split into one getter per node,
 	 * placed next to that node. This removes long wires across the graph. Logic is unchanged: pure getters have no side effects.
 	 */

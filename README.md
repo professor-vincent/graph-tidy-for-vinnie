@@ -43,6 +43,9 @@ Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > Grap
   left as it was, because the chains now sit apart.
 - Blueprint graphs: a pure variable getter or Self node wired to several nodes is split into one copy per node, so each
   copy sits next to its user. Turn this off with Split Shared Getters in the settings.
+- Alt+F makes room: when the formatted chains grow over nodes that were not selected, those nodes and every node below
+  them in the same columns move down together, below the chains. Their own layout stays as it was, and comment boxes
+  around them move with them. Turn this off with Push Aside Unselected in the settings.
 
 ## Settings
 
@@ -50,7 +53,8 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 
 - spacing between exec nodes, branches, data nodes and chains;
 - comment padding and comment refit;
-- getter split.
+- getter split;
+- push aside unselected nodes.
 
 ## Known limits
 
@@ -58,7 +62,6 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 - Real node sizes come from the open editor tab. When the view is zoomed far out, the plugin zooms to 1:1 for 3 frames,
   measures, formats, and restores the view.
 - Format Whole Graph stacks every chain in one column. Very large event graphs become tall.
-- Nodes outside the selection are not pushed aside, so stacked chains can cover them.
 - Anim graphs, material graphs and other graph types use the same data-node rules. They were not tuned.
 
 ## Script access
