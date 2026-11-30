@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.2 (2026-11-30)
+
+- Fewer overlaps. Node sizes are always measured at 1:1 zoom; before, formatting while zoomed out measured text too
+  narrow, and nodes collided once you zoomed back in.
+- Settle passes. After formatting, the plugin waits a few frames, re-measures and formats again (up to 3 passes in
+  total), so one press gives the result that used to need two or three. All passes are one undo step.
+- More room. New defaults: Exec Spacing X 80, Data Spacing X 80 (data wires are always visible, getters no longer
+  touch the pin they feed), Data Spacing Y 24. New Node Margin setting (12) adds room around every node.
+
 ## 0.2.1 (2026-11-30)
 
 - Data nodes go on their own level below the exec wire instead of on the exec line. The exec line stays clear, and a

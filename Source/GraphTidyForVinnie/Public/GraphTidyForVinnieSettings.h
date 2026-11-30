@@ -15,19 +15,26 @@ public:
 
 	/** Horizontal gap between an exec node and the next exec node (or the data nodes in front of it). */
 	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "400"))
-	float ExecSpacingX = 60.f;
+	float ExecSpacingX = 80.f;
 
 	/** Vertical gap between stacked branches of one chain. */
 	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "400"))
 	float BranchSpacingY = 40.f;
 
-	/** Horizontal gap between a data (pure) node and the node it feeds. */
+	/** Horizontal gap between a data (pure) node and the node it feeds: the shortest data wire you will see. */
 	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "400"))
-	float DataSpacingX = 40.f;
+	float DataSpacingX = 80.f;
 
 	/** Vertical gap between stacked data nodes. */
 	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "400"))
-	float DataSpacingY = 16.f;
+	float DataSpacingY = 24.f;
+
+	/**
+	 * Extra room added around every measured node (width, and half of it to the height). Covers small differences
+	 * between the measured size and what the editor draws, so neighbours never touch.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "100"))
+	float NodeMargin = 12.f;
 
 	/** Vertical gap between separate event chains when the whole graph is formatted. */
 	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "2000"))

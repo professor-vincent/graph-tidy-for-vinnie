@@ -63,8 +63,9 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 ## Known limits
 
 - No reroute nodes are added. A wire to a node that another chain placed can run backward across the graph.
-- Real node sizes come from the open editor tab. When the view is zoomed far out, the plugin zooms to 1:1 for 3 frames,
-  measures, formats, and restores the view.
+- Real node sizes come from the open editor tab, measured at 1:1 zoom. When the view is zoomed in or out, the plugin
+  zooms to 1:1 for a few frames, formats, re-checks the result once or twice with fresh sizes, and restores the view.
+  The view briefly jumps while this happens.
 - Format Whole Graph stacks every chain in one column. Very large event graphs become tall.
 - Anim graphs, material graphs and other graph types use the same data-node rules. They were not tuned.
 

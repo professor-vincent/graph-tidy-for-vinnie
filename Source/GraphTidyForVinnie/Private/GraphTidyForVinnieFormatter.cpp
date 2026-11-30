@@ -3,6 +3,7 @@
 #include "GraphTidyForVinnieSettings.h"
 
 #include "Containers/Ticker.h"
+#include "Editor.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
@@ -149,6 +150,7 @@ namespace
 				Result = EstimateSize(Node);
 				++Estimated;
 			}
+			Result += FVector2D(Settings->NodeMargin, Settings->NodeMargin * 0.5);
 			SizeCache.Add(Node, Result);
 			return Result;
 		}
@@ -926,6 +928,7 @@ namespace
 			CaptureComments();
 		}
 
+		const bool bOuterTransaction = GEditor && GEditor->IsTransactionActive();
 		FScopedTransaction Transaction(Seeds ? LOCTEXT("FormatChain", "GraphTidyForVinnie: Format Chain") : LOCTEXT("FormatGraph", "GraphTidyForVinnie: Format Graph"));
 		Graph->Modify();
 
@@ -1073,7 +1076,10 @@ namespace
 
 		if (Report.NodesMoved == 0 && Report.NodesPushed == 0 && Report.GettersSplit == 0 && Report.CommentsRefit == 0)
 		{
-			Transaction.Cancel();
+			if (!bOuterTransaction)
+			{
+				Transaction.Cancel(); // inside the hotkey's own transaction a cancel would drop the earlier passes too
+			}
 		}
 		else
 		{
@@ -1221,25 +1227,77 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 		}
 	}
 
-	TWeakPtr<SGraphPanel> WeakPanel = Panel;
-	TWeakObjectPtr<UEdGraph> WeakGraph = Graph;
-	auto Execute = [WeakPanel, WeakGraph, Seeds, bWholeGraph]()
+	/**
+	 * One hotkey press, spread over several frames:
+	 *  1. Zoom to 1:1 (unless already there). Slate measures text at the current zoom, so node sizes read while zoomed
+	 *     out are smaller than what is drawn at 1:1. Wait a few frames for the node layout to update.
+	 *  2. Format.
+	 *  3. Settle: wait a few frames so the moved nodes (and new split getters) are laid out again, then format again
+	 *     with the fresh sizes. Stop when a pass moves nothing, after MaxPasses at most.
+	 *  4. Restore the view.
+	 * All passes share one editor transaction, so one Ctrl+Z undoes the whole press.
+	 */
+	struct FRunState
 	{
-		TSharedPtr<SGraphPanel> PinnedPanel = WeakPanel.Pin();
-		UEdGraph* PinnedGraph = WeakGraph.Get();
-		if (!PinnedPanel || !PinnedGraph)
+		TWeakPtr<SGraphPanel> Panel;
+		TWeakObjectPtr<UEdGraph> Graph;
+		TArray<TWeakObjectPtr<UEdGraphNode>> Seeds;
+		bool bWholeGraph = false;
+		bool bRestoreView = false;
+		FVector2D OldOffset = FVector2D::ZeroVector;
+		float OldZoom = 1.f;
+		int32 Transaction = INDEX_NONE;
+		int32 FramesToWait = 0;
+		int32 Passes = 0;
+		bool bChanged = false;
+		FReport First;
+	};
+	static constexpr int32 MaxPasses = 3;
+	static constexpr int32 SettleFrames = 3;
+
+	TSharedRef<FRunState> State = MakeShared<FRunState>();
+	State->Panel = Panel;
+	State->Graph = Graph;
+	State->Seeds = Seeds;
+	State->bWholeGraph = bWholeGraph;
+
+	if (!FMath::IsNearlyEqual(Panel->GetZoomAmount(), 1.f, 0.01f))
+	{
+		State->bRestoreView = true;
+		State->OldOffset = Panel->GetViewOffset();
+		State->OldZoom = Panel->GetZoomAmount();
+		const FVector2D ViewSize = Panel->GetTickSpaceGeometry().GetLocalSize();
+		const FVector2D Centre = State->OldOffset + ViewSize * 0.5 / State->OldZoom;
+		Panel->RestoreViewSettings(Centre - ViewSize * 0.5, 1.0f);
+		State->FramesToWait = SettleFrames;
+	}
+	if (GEditor)
+	{
+		State->Transaction = GEditor->BeginTransaction(bWholeGraph ? LOCTEXT("FormatGraph", "GraphTidyForVinnie: Format Graph") : LOCTEXT("FormatChain", "GraphTidyForVinnie: Format Chain"));
+	}
+
+	auto Finish = [](const TSharedRef<FRunState>& Run)
+	{
+		if (GEditor && Run->Transaction != INDEX_NONE)
+		{
+			if (Run->bChanged)
+			{
+				GEditor->EndTransaction();
+			}
+			else
+			{
+				GEditor->CancelTransaction(Run->Transaction); // nothing moved: leave no empty undo step
+			}
+		}
+		if (TSharedPtr<SGraphPanel> PinnedPanel = Run->Panel.Pin(); PinnedPanel && Run->bRestoreView)
+		{
+			PinnedPanel->RestoreViewSettings(Run->OldOffset, Run->OldZoom);
+		}
+		if (Run->Passes == 0)
 		{
 			return;
 		}
-		TArray<UEdGraphNode*> Nodes;
-		for (const TWeakObjectPtr<UEdGraphNode>& Seed : Seeds)
-		{
-			if (UEdGraphNode* Node = Seed.Get())
-			{
-				Nodes.Add(Node);
-			}
-		}
-		const FReport Report = FormatGraph(PinnedGraph, PinnedPanel, bWholeGraph ? nullptr : &Nodes);
+		const FReport& Report = Run->First;
 		FText Text = FText::Format(LOCTEXT("Done", "GraphTidyForVinnie: moved {0} nodes in {1} chains"), Report.NodesMoved, Report.Chains);
 		if (Report.GettersSplit)
 		{
@@ -1256,32 +1314,42 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 		Notify(Text, true);
 	};
 
-	if (Panel->GetCurrentLOD() > EGraphRenderingLOD::LowDetail)
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([State, Finish](float)
 	{
-		Execute();
-		return;
-	}
-
-	// Zoomed far out: node widgets are in their low-detail form and smaller than at normal zoom. Zoom to 1:1 around
-	// the view centre, let Slate rebuild the node layout for a few frames, format, then restore the view.
-	const FVector2D OldOffset = Panel->GetViewOffset();
-	const float OldZoom = Panel->GetZoomAmount();
-	const FVector2D ViewSize = Panel->GetTickSpaceGeometry().GetLocalSize();
-	const FVector2D Centre = OldOffset + ViewSize * 0.5 / OldZoom;
-	Panel->RestoreViewSettings(Centre - ViewSize * 0.5, 1.0f);
-
-	TSharedRef<int32> FramesLeft = MakeShared<int32>(3);
-	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([FramesLeft, WeakPanel, OldOffset, OldZoom, Execute](float)
-	{
-		if (--(*FramesLeft) > 0)
+		if (State->FramesToWait-- > 0)
 		{
 			return true;
 		}
-		Execute();
-		if (TSharedPtr<SGraphPanel> PinnedPanel = WeakPanel.Pin())
+		TSharedPtr<SGraphPanel> PinnedPanel = State->Panel.Pin();
+		UEdGraph* PinnedGraph = State->Graph.Get();
+		if (!PinnedPanel || !PinnedGraph)
 		{
-			PinnedPanel->RestoreViewSettings(OldOffset, OldZoom);
+			Finish(State);
+			return false;
 		}
+
+		TArray<UEdGraphNode*> Nodes;
+		for (const TWeakObjectPtr<UEdGraphNode>& Seed : State->Seeds)
+		{
+			if (UEdGraphNode* Node = Seed.Get())
+			{
+				Nodes.Add(Node);
+			}
+		}
+		const FReport Report = FormatGraph(PinnedGraph, PinnedPanel, State->bWholeGraph ? nullptr : &Nodes);
+		if (++State->Passes == 1)
+		{
+			State->First = Report;
+		}
+		const bool bMoved = Report.NodesMoved + Report.NodesPushed + Report.GettersSplit + Report.CommentsRefit > 0;
+		State->bChanged |= bMoved;
+
+		if (bMoved && State->Passes < MaxPasses)
+		{
+			State->FramesToWait = SettleFrames;
+			return true;
+		}
+		Finish(State);
 		return false;
 	}));
 }
