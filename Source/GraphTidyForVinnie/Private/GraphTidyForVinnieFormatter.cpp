@@ -13,6 +13,8 @@
 #include "EdGraphSchema_K2.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Notifications/NotificationManager.h"
+#include "K2Node_Composite.h"
+#include "K2Node_FunctionResult.h"
 #include "K2Node_Knot.h"
 #include "K2Node_Self.h"
 #include "K2Node_VariableGet.h"
@@ -40,6 +42,17 @@ namespace
 
 	bool IsComment(const UEdGraphNode* Node) { return Node->IsA<UEdGraphNode_Comment>(); }
 	bool IsKnot(const UEdGraphNode* Node) { return Node->IsA<UK2Node_Knot>(); }
+
+	/** A function's Return node, or a macro's output tunnel. */
+	bool IsReturnNode(const UEdGraphNode* Node)
+	{
+		if (Node->IsA<UK2Node_FunctionResult>())
+		{
+			return true;
+		}
+		const UK2Node_Tunnel* Tunnel = Cast<UK2Node_Tunnel>(Node);
+		return Tunnel && !Node->IsA<UK2Node_Composite>() && Tunnel->bCanHaveInputs && !Tunnel->bCanHaveOutputs;
+	}
 	bool IsShownPin(const UEdGraphPin* Pin) { return Pin && !Pin->bHidden; }
 	bool IsExecPin(const UEdGraphPin* Pin) { return Pin->PinType.PinCategory == ExecCategory; }
 
@@ -675,6 +688,45 @@ namespace
 			return bChanged;
 		}
 
+		/**
+		 * Functions and macros: every Return node of the chain (with the data nodes in front of it) moves right to the
+		 * column of the rightmost one, so all exits read as one column. A Return node is the end of its branch, so its
+		 * rows to the right are its own and the move cannot hit another node.
+		 */
+		void AlignReturnNodes(FBlock& Block)
+		{
+			TArray<UEdGraphNode*> Returns;
+			double Column = -TNumericLimits<double>::Max();
+			for (UEdGraphNode* Node : Block.Nodes)
+			{
+				if (IsReturnNode(Node) && SubtreeOf.Contains(Node))
+				{
+					Returns.Add(Node);
+					Column = FMath::Max(Column, Pos[Node].X);
+				}
+			}
+			if (Returns.Num() < 2)
+			{
+				return;
+			}
+			for (UEdGraphNode* Node : Returns)
+			{
+				const double Delta = Column - Pos[Node].X;
+				if (Delta > 0.5)
+				{
+					for (UEdGraphNode* Member : SubtreeOf[Node])
+					{
+						Pos[Member].X += Delta;
+					}
+				}
+			}
+			Block.Box = FBox2D(ForceInit);
+			for (UEdGraphNode* Node : Block.Nodes)
+			{
+				Block.Box += FBox2D(Pos[Node], Pos[Node] + Size(Node));
+			}
+		}
+
 		FBlock LayoutChain(UEdGraphNode* Start)
 		{
 			if (!IsExecNode(Start))
@@ -687,6 +739,10 @@ namespace
 				if (Settings->bMergeAwarePlacement)
 				{
 					FixMerges(Block);
+				}
+				if (Settings->bAlignReturnNodes)
+				{
+					AlignReturnNodes(Block);
 				}
 				if (Pass == 3 || !ReserveWireRows(Block))
 				{
@@ -1847,12 +1903,13 @@ namespace
 			{
 				Min = FVector2D::Min(Min, Pair.Value);
 			}
-			double Cursor = Min.Y;
-			auto Stack = [&](FBlock Block, double Gap)
+			// Lay every chain out first, then place them: in one column, or (Pack Chains) in several columns of about
+			// equal height, so the graph ends up roughly PackAspectRatio times as wide as it is tall. Chains keep their
+			// old order: down the first column, then down the next.
+			TArray<TPair<FBlock, double>> Blocks;
+			auto Stack = [&Blocks](FBlock Block, double Gap)
 			{
-				Translate(Block, FVector2D(Min.X - Block.Box.Min.X, Cursor - Block.Box.Min.Y));
-				Cursor = Block.Box.Max.Y + Gap;
-				Assign(Block);
+				Blocks.Emplace(MoveTemp(Block), Gap);
 			};
 
 			for (UEdGraphNode* Start : Starts)
@@ -1882,6 +1939,36 @@ namespace
 				{
 					Stack(LayoutDataRoot(Node), Settings->BranchSpacingY);
 				}
+			}
+
+			double Area = 0.0;
+			double Tallest = 0.0;
+			for (const TPair<FBlock, double>& Entry : Blocks)
+			{
+				const FVector2D BlockSize = Entry.Key.Box.GetSize();
+				Area += (BlockSize.X + Settings->ChainSpacingX) * (BlockSize.Y + Entry.Value);
+				Tallest = FMath::Max(Tallest, BlockSize.Y);
+			}
+			const double ColumnHeight = Settings->bPackChains
+				? FMath::Max(Tallest, FMath::Sqrt(Area / FMath::Max(0.1, static_cast<double>(Settings->PackAspectRatio))))
+				: TNumericLimits<double>::Max();
+			double Left = Min.X;
+			double Cursor = Min.Y;
+			double ColumnWidth = 0.0;
+			for (TPair<FBlock, double>& Entry : Blocks)
+			{
+				FBlock& Block = Entry.Key;
+				const FVector2D BlockSize = Block.Box.GetSize();
+				if (Cursor > Min.Y && Cursor + BlockSize.Y > Min.Y + ColumnHeight)
+				{
+					Left += ColumnWidth + Settings->ChainSpacingX;
+					Cursor = Min.Y;
+					ColumnWidth = 0.0;
+				}
+				Translate(Block, FVector2D(Left - Block.Box.Min.X, Cursor - Block.Box.Min.Y));
+				Cursor = Block.Box.Max.Y + Entry.Value;
+				ColumnWidth = FMath::Max(ColumnWidth, BlockSize.X);
+				Assign(Block);
 			}
 		}
 

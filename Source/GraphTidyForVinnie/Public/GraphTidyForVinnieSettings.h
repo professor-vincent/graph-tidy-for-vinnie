@@ -40,6 +40,25 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "2000"))
 	float ChainSpacingY = 160.f;
 
+	/** Horizontal gap between columns of chains when Pack Chains is on. */
+	UPROPERTY(config, EditAnywhere, Category = "Spacing", meta = (ClampMin = "0", ClampMax = "4000"))
+	float ChainSpacingX = 320.f;
+
+	/**
+	 * Format Whole Graph: put the chains in several columns of about equal height instead of one tall column. Chains keep
+	 * their old order, down the first column, then down the next.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Layout")
+	bool bPackChains = true;
+
+	/** Packed graph shape: width divided by height. 2 is twice as wide as tall, about a wide screen. */
+	UPROPERTY(config, EditAnywhere, Category = "Layout", meta = (ClampMin = "0.25", ClampMax = "8", EditCondition = "bPackChains"))
+	float PackAspectRatio = 2.f;
+
+	/** Functions and macros: all Return nodes of a chain line up in one column on the right. */
+	UPROPERTY(config, EditAnywhere, Category = "Layout")
+	bool bAlignReturnNodes = true;
+
 	/** Padding around nodes when a comment box is refitted. */
 	UPROPERTY(config, EditAnywhere, Category = "Comments", meta = (ClampMin = "0", ClampMax = "200"))
 	float CommentPadding = 30.f;

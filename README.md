@@ -28,7 +28,7 @@ Hover the mouse over a graph (event graph, function, macro), then:
 | Shortcut | Action |
 |---|---|
 | Alt+F | Format the chains that hold the selected nodes. The top chain's first node stays where it is. The other selected chains stack below it with a gap. |
-| Alt+Shift+F | Format the whole graph. Chains are stacked in one column, in their old top-to-bottom order. |
+| Alt+Shift+F | Format the whole graph. Chains are packed into columns of about equal height, in their old order. |
 
 A notification reports how many nodes moved. Ctrl+Z undoes a format in one step.
 Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > GraphTidyForVinnie.
@@ -55,6 +55,9 @@ Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > Grap
 - Blueprint graphs: a pure variable getter or Self node used by several chains is split into one copy per chain, so no
   wire runs from one chain to another. Inside one chain it stays a single shared getter. Turn this off with Split
   Shared Getters in the settings.
+- Format Whole Graph packs the chains into columns of about equal height, so the graph is about Pack Aspect Ratio
+  times as wide as it is tall. Turn this off with Pack Chains to get one tall column.
+- Functions and macros: all Return nodes of a chain line up in one column on the right (Align Return Nodes).
 - Alt+F makes room: when the formatted chains grow over nodes that were not selected, those nodes and every node below
   them in the same columns move down together, below the chains. Their own layout stays as it was, and comment boxes
   around them move with them. Turn this off with Push Aside Unselected in the settings.
@@ -63,7 +66,9 @@ Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > Grap
 
 Editor Preferences > Plugins > GraphTidyForVinnie:
 
-- spacing between exec nodes, branches, data nodes and chains;
+- spacing between exec nodes, branches, data nodes, chains and chain columns;
+- chain packing and its aspect ratio;
+- return node alignment;
 - node margin;
 - comment padding, comment refit, comment follows chain;
 - merge-aware placement;
@@ -79,7 +84,6 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 - Real node sizes come from the open editor tab. Every node, on screen or not, is laid out again at full detail and
   1:1 scale before it is measured. When the view is zoomed in or out, the plugin zooms to 1:1 for a few frames,
   formats, re-checks the result once or twice, and restores the view. The view briefly jumps while this happens.
-- Format Whole Graph stacks every chain in one column. Very large event graphs become tall.
 - Anim graphs, material graphs and other graph types use the same data-node rules. They were not tuned.
 
 ## Script access

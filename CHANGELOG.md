@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 (2026-12-01)
+
+- Packed whole graph. Alt+Shift+F puts the chains in several columns of about equal height instead of one tall column,
+  so a big event graph comes out about twice as wide as tall. Chains keep their old order, down the first column, then
+  down the next. Settings: Pack Chains (on), Pack Aspect Ratio (2), Chain Spacing X (320).
+- Return nodes in one column. In functions and macros, every Return node of a chain moves right, with the data nodes in
+  front of it, to the column of the rightmost one. Setting: Align Return Nodes (on).
+
 ## 0.4.1 (2026-12-01)
 
 - Wire rows. Data wires that pass over a column of data nodes (an event's pins wired to a node far to the right) keep
