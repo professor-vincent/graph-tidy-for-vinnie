@@ -82,6 +82,22 @@ public:
 	float DataLevelOffsetY = 60.f;
 
 	/**
+	 * Blueprint graphs only: a wire that would run backward, or through another node, is routed around the nodes with
+	 * reroute nodes along a free horizontal lane. Reroute nodes already in the formatted chains are removed first and
+	 * only the ones the new layout needs are put back. Logic is unchanged: a reroute node only passes its wire through.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Reroutes")
+	bool bAddReroutes = true;
+
+	/** Horizontal distance from a pin to the reroute node next to it. */
+	UPROPERTY(config, EditAnywhere, Category = "Reroutes", meta = (ClampMin = "16", ClampMax = "200", EditCondition = "bAddReroutes"))
+	float RerouteOffsetX = 32.f;
+
+	/** Clearance between a reroute lane and the nodes it passes, and between two lanes. */
+	UPROPERTY(config, EditAnywhere, Category = "Reroutes", meta = (ClampMin = "8", ClampMax = "200", EditCondition = "bAddReroutes"))
+	float RerouteLaneSpacing = 20.f;
+
+	/**
 	 * Blueprint graphs only: a pure variable getter (or Self node) used by several chains is split into one getter per
 	 * chain, placed with that chain. This removes long wires from one chain to another. Inside one chain the getter
 	 * stays shared. Logic is unchanged: pure getters have no side effects.

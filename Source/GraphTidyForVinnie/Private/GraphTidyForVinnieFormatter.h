@@ -16,6 +16,9 @@ namespace GraphTidyForVinnie
 		int32 GettersSplit = 0;
 		int32 CommentsRefit = 0;
 		int32 CommentsSkipped = 0;
+		int32 ReroutesAdded = 0;
+		int32 ReroutesRemoved = 0;   // old reroute nodes in the formatted chains, replaced by the ones this run needs
+		bool bReroutesChanged = false; // false when the reroutes put back are the same as the ones removed
 		int32 Overlaps = 0;
 		int32 EstimatedSizes = 0;
 		FString ToString() const;

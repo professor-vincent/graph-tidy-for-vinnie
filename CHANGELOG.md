@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 (2026-12-01)
+
+- Reroute nodes. A wire that would run backward, or straight through another node, is routed around the nodes along a
+  free horizontal lane, with a reroute node next to each pin. Lanes keep their distance from nodes and from each
+  other. Several wires from one output share their first reroute node, so the split is visible. Blueprint graphs only.
+- Reroute nodes in the formatted chains are rebuilt on every format: old ones are taken out of their wires first, and
+  only the ones the new layout needs are put back. Formatting a tidy graph again changes nothing.
+- Settings: Add Reroutes (on), Reroute Offset X (32), Reroute Lane Spacing (20).
+- The notification reports how many reroute nodes the graph now has.
+
 ## 0.3.0 (2026-11-30)
 
 - Overlaps fixed at the root. The editor only lays out nodes that are on screen, so off-screen nodes kept an old size,

@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 5,
-	"VersionName": "0.3.0",
+	"Version": 6,
+	"VersionName": "0.4.0",
 	"FriendlyName": "GraphTidyForVinnie",
 	"Description": "Auto-formats Blueprint graphs (event graphs, functions, macros) and other node graphs. Editor only: nothing ships with the game.",
 	"Category": "Editor",

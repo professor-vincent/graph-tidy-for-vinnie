@@ -45,6 +45,10 @@ Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > Grap
 - Comment boxes are resized to wrap the nodes they held before. A comment that held a chain's first node, and is the
   only comment on that chain, wraps the whole formatted chain (Comment Follows Chain). A comment box that held nodes
   from several chains is left as it was, because the chains now sit apart.
+- Blueprint graphs: a wire that would run backward, or straight through another node, is routed around the nodes
+  along a free horizontal lane, with a reroute node next to each pin. Several wires from one output share their first
+  reroute node. Reroute nodes already in the formatted chains are taken out first and only the ones the new layout
+  needs are put back, so hand-placed reroutes inside a formatted chain are replaced. Turn this off with Add Reroutes.
 - Blueprint graphs: a pure variable getter or Self node used by several chains is split into one copy per chain, so no
   wire runs from one chain to another. Inside one chain it stays a single shared getter. Turn this off with Split
   Shared Getters in the settings.
@@ -61,12 +65,14 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 - comment padding, comment refit, comment follows chain;
 - merge-aware placement;
 - data level below the exec wire, and its offset;
+- reroutes on or off, their distance from the pin, and the spacing between lanes;
 - getter split;
 - push aside unselected nodes.
 
 ## Known limits
 
-- No reroute nodes are added. A wire to a node that another chain placed can run backward across the graph.
+- Reroute nodes are added in Blueprint graphs only (event graphs, functions, macros, anim graphs). Wires are checked
+  as straight lines, so a strongly curved wire can still brush a node. A wire with no free lane is left as it was.
 - Real node sizes come from the open editor tab. Every node, on screen or not, is laid out again at full detail and
   1:1 scale before it is measured. When the view is zoomed in or out, the plugin zooms to 1:1 for a few frames,
   formats, re-checks the result once or twice, and restores the view. The view briefly jumps while this happens.
