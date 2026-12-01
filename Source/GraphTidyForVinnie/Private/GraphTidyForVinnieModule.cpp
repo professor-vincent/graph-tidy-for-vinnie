@@ -2,13 +2,15 @@
 
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
-#include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
 #include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Commands/Commands.h"
 #include "Framework/Commands/UICommandList.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "MaterialGraph/MaterialGraph.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialFunctionInterface.h"
 #include "Modules/ModuleManager.h"
 #include "SGraphPanel.h"
 #include "Styling/AppStyle.h"
@@ -64,13 +66,20 @@ namespace
 		return nullptr;
 	}
 
-	/** A visible panel showing a graph of one of these assets: the one last clicked in, else the first found. */
+	/**
+	 * A visible panel showing a graph of one of these assets: the one last clicked in, else the first found. The material
+	 * editor works on a copy of the material, so its graph is matched by the original's name.
+	 */
 	TSharedPtr<SGraphPanel> PanelForAssets(const TArray<TWeakObjectPtr<UObject>>& Assets)
 	{
 		const TArray<TSharedRef<SGraphPanel>> Panels = GraphTidyForVinnie::FindVisiblePanels([&Assets](const UEdGraph* Graph)
 		{
 			const UPackage* Package = Graph->GetOutermost();
-			return Assets.ContainsByPredicate([Package](const TWeakObjectPtr<UObject>& Asset) { return Asset.IsValid() && Asset->GetOutermost() == Package; });
+			const UMaterialGraph* MaterialGraph = Cast<UMaterialGraph>(Graph);
+			return Assets.ContainsByPredicate([Package, MaterialGraph](const TWeakObjectPtr<UObject>& Asset)
+			{
+				return Asset.IsValid() && (Asset->GetOutermost() == Package || (MaterialGraph && MaterialGraph->OriginalMaterialFullName == Asset->GetPathName()));
+			});
 		});
 		const TSharedPtr<SGraphPanel> Last = LastPanel.Pin();
 		for (const TSharedRef<SGraphPanel>& Panel : Panels)
@@ -80,7 +89,13 @@ namespace
 				return Panel;
 			}
 		}
-		return Panels.Num() ? Panels[0] : TSharedPtr<SGraphPanel>();
+		if (Panels.Num())
+		{
+			return Panels[0];
+		}
+		// No match by asset: the graph last clicked in, if it is still on screen.
+		const TArray<TSharedRef<SGraphPanel>> Visible = GraphTidyForVinnie::FindVisiblePanels([](const UEdGraph*) { return true; });
+		return Last && Visible.Contains(Last.ToSharedRef()) ? Last : TSharedPtr<SGraphPanel>();
 	}
 
 	/** The three commands, each run on the panel Resolve returns when it is clicked. */
@@ -212,7 +227,7 @@ private:
 		FToolMenuOwnerScoped OwnerScoped(this);
 		UToolMenus* Menus = UToolMenus::Get();
 
-		// Toolbar of every Blueprint editor: a Tidy button with the three commands.
+		// Toolbar of every Blueprint, material and material function editor: a Tidy button with the three commands.
 		UToolMenu* Toolbar = Menus->ExtendMenu("AssetEditor.DefaultToolBar");
 		Toolbar->AddDynamicSection("GraphTidyForVinnie", FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
 		{
@@ -224,7 +239,7 @@ private:
 			TArray<TWeakObjectPtr<UObject>> Assets;
 			for (UObject* Object : Context->GetEditingObjects())
 			{
-				if (Object && Object->IsA<UBlueprint>())
+				if (Object && (Object->IsA<UBlueprint>() || Object->IsA<UMaterial>() || Object->IsA<UMaterialFunctionInterface>()))
 				{
 					Assets.Add(Object);
 				}
@@ -250,13 +265,12 @@ private:
 				FSlateIcon(FAppStyle::GetAppStyleSetName(), "GraphEditor.StraightenConnections")));
 		}));
 
-		// Right-click on a node in a Blueprint graph.
+		// Right-click on a node in a Blueprint or material graph.
 		UToolMenu* NodeMenu = Menus->ExtendMenu("GraphEditor.GraphContextMenu.EdGraphSchema");
 		NodeMenu->AddDynamicSection("GraphTidyForVinnie", FNewToolMenuDelegate::CreateLambda([](UToolMenu* Menu)
 		{
 			const UGraphNodeContextMenuContext* Context = Menu->FindContext<UGraphNodeContextMenuContext>();
-			if (!Context || !Context->Graph || !Context->Node || Context->Pin || !Context->Graph->GetSchema()
-				|| !Context->Graph->GetSchema()->IsA<UEdGraphSchema_K2>())
+			if (!Context || !Context->Graph || !Context->Node || Context->Pin || !GraphTidyForVinnie::IsSupportedGraph(Context->Graph))
 			{
 				return;
 			}

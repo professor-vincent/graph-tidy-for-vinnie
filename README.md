@@ -1,6 +1,6 @@
 # GraphTidyForVinnie
 
-Editor plugin for Unreal Engine 5.8 that formats Blueprint graphs with one hotkey. It only moves nodes and (optionally)
+Editor plugin for Unreal Engine 5.8 that formats Blueprint, Anim Blueprint and material graphs with one hotkey. It only moves nodes and (optionally)
 splits shared variable getters, so it never changes what a graph does. It is editor only: nothing from it ships in a
 packaged game.
 
@@ -23,7 +23,7 @@ Another engine version: open a C++ project and accept the rebuild prompt, or run
 
 ## Use
 
-Hover the mouse over a graph (event graph, function, macro), then:
+Hover the mouse over a graph (event graph, function, macro, anim graph, material, material function), then:
 
 | Shortcut | Action |
 |---|---|
@@ -31,8 +31,8 @@ Hover the mouse over a graph (event graph, function, macro), then:
 | Alt+Shift+F | Format the whole graph. Chains are packed into columns of about equal height, in their old order. |
 | Alt+Q | Straighten Only. Nodes move up or down so wires run level, never sideways. Works on the selected chains, or the whole graph when nothing is selected. |
 
-The same three commands are in the **Tidy** button on the Blueprint editor toolbar (it acts on the graph you last
-clicked in) and in the right-click menu of a node.
+The same three commands are in the **Tidy** button on the Blueprint, material and material function editor toolbars
+(it acts on the graph you last clicked in) and in the right-click menu of a node.
 
 A notification reports how many nodes moved. Ctrl+Z undoes a format in one step.
 Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > GraphTidyForVinnie.
@@ -68,6 +68,12 @@ Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > Grap
 - Format Whole Graph packs the chains into columns of about equal height, so the graph is about Pack Aspect Ratio
   times as wide as it is tall. Turn this off with Pack Chains to get one tall column.
 - Functions and macros: all Return nodes of a chain line up in one column on the right (Align Return Nodes).
+- Graphs with no exec wires (materials, material functions, anim graphs) and data trees with no exec consumer are
+  laid out in columns from their end node (Material output, Output Pose, a function output) to the left. A node's
+  column is its longest path to the end node, so every wire runs forward, even from a node used in several places.
+  Each node lines up with the pin it feeds in the nearest column; nodes in one column never overlap.
+- Materials: the new positions are written to the material's expressions and comments too, so they are kept after
+  Apply and Save, and the material editor shows the change as unsaved.
 - Alt+F makes room: when the formatted chains grow over nodes that were not selected, those nodes and every node below
   them in the same columns move down together, below the chains. Their own layout stays as it was, and comment boxes
   around them move with them. Turn this off with Push Aside Unselected in the settings.
@@ -90,13 +96,15 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 
 ## Known limits
 
-- Reroute nodes are added in Blueprint graphs only (event graphs, functions, macros, anim graphs). Wires are checked
+- Reroute nodes are added in Blueprint graphs only (event graphs, functions, macros, anim graphs), not in materials.
+  In a material, a wire that skips columns can pass behind a node. Wires are checked
   as straight lines, so a strongly curved wire can still brush a node. A wire with no free lane is left as it was.
 - Real node sizes come from the open editor tab. Every node, on screen or not, is laid out again at full detail and
   1:1 scale before it is measured. When the view is zoomed in or out, the plugin zooms to 1:1 for a few frames,
   formats, re-checks the result once or twice, and restores the view. The view briefly jumps while this happens.
-- Anim graphs, material graphs and other graph types use the same data-node rules. They were not tuned. The toolbar
-  button and the right-click entries show in Blueprint editors only; the hotkeys work in any graph.
+- State machine graphs (states and transitions) and other graph types (Behavior Trees, Niagara, Sound Cues, ...) are
+  not supported. The commands show a message there and change nothing. The graphs inside a state, and transition
+  rules, are anim graphs and are supported.
 - Alt+F does not keep clear of `[NoTidy]` boxes: the chains below the first one can be placed over one. Format Whole
   Graph does keep clear of them.
 

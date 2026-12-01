@@ -47,6 +47,9 @@ namespace GraphTidyForVinnie
 	/** Every graph panel in a visible tab whose graph passes Match. */
 	TArray<TSharedRef<SGraphPanel>> FindVisiblePanels(TFunctionRef<bool(const UEdGraph*)> Match);
 
+	/** Blueprint graphs (event graphs, functions, macros, anim graphs) and material graphs (materials, functions). */
+	bool IsSupportedGraph(const UEdGraph* Graph);
+
 	enum class ERunMode : uint8
 	{
 		Chain,      // the chains that hold the selected nodes

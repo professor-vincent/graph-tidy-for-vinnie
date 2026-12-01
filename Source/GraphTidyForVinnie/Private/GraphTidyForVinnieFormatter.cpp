@@ -18,6 +18,14 @@
 #include "K2Node_Knot.h"
 #include "K2Node_Self.h"
 #include "K2Node_VariableGet.h"
+#include "MaterialGraph/MaterialGraph.h"
+#include "MaterialGraph/MaterialGraphNode.h"
+#include "MaterialGraph/MaterialGraphNode_Comment.h"
+#include "MaterialGraph/MaterialGraphNode_Root.h"
+#include "MaterialGraph/MaterialGraphSchema.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionComment.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Layout/ArrangedWidget.h"
 #include "Layout/Geometry.h"
@@ -39,6 +47,8 @@ namespace
 	const FName ExecCategory(TEXT("exec"));
 	const FName GraphPanelType(TEXT("SGraphPanel"));
 	const FName LevelOfDetailType(TEXT("SLevelOfDetailBranchNode"));
+
+	void SyncMaterial(UEdGraph* Graph);
 
 	bool IsComment(const UEdGraphNode* Node) { return Node->IsA<UEdGraphNode_Comment>(); }
 	bool IsKnot(const UEdGraphNode* Node) { return Node->IsA<UK2Node_Knot>(); }
@@ -460,12 +470,143 @@ namespace
 			return Out;
 		}
 
-		/** Data node with no exec consumer (or an anim graph / material graph root): it and its inputs. */
-		FBlock LayoutDataRoot(UEdGraphNode* Node)
+		/**
+		 * Data node with no exec consumer: a material's output node, an anim graph's Output Pose, or a loose data tree.
+		 * The root and everything that feeds it is laid out in columns, right to left. A node's column is its longest
+		 * path to the root, so every wire runs forward, even from a node used in several places. Nodes in a column are
+		 * right-aligned, lined up with the pin they feed in the nearest column, and stacked so none overlap.
+		 */
+		FBlock LayoutDataRoot(UEdGraphNode* Root)
 		{
-			FBlock Block = PlaceSingle(Node);
-			Merge(Block, LayoutDataInputs(Node, -Settings->DataSpacingX));
+			TMap<UEdGraphNode*, int32> Layer;
+			Layer.Add(Root, 0);
+			const int32 MaxLayer = Domain.Num();
+			TArray<UEdGraphNode*> Stack{Root};
+			while (Stack.Num())
+			{
+				UEdGraphNode* Node = Stack.Pop(EAllowShrinking::No);
+				const int32 Next = Layer[Node] + 1;
+				if (Next > MaxLayer)
+				{
+					continue; // a cycle: stop climbing
+				}
+				for (UEdGraphPin* Pin : Node->Pins)
+				{
+					if (!IsShownPin(Pin) || Pin->Direction != EGPD_Input || IsExecPin(Pin))
+					{
+						continue;
+					}
+					for (UEdGraphPin* Link : Pin->LinkedTo)
+					{
+						UEdGraphNode* Source = Link ? Link->GetOwningNode() : nullptr;
+						if (!CanPlace(Source) || IsExecNode(Source) || Source == Root)
+						{
+							continue;
+						}
+						int32* Known = Layer.Find(Source);
+						if (!Known || *Known < Next)
+						{
+							Layer.Add(Source, Next);
+							Stack.Add(Source);
+						}
+					}
+				}
+			}
+
+			TArray<TArray<UEdGraphNode*>> Columns;
+			for (const TPair<UEdGraphNode*, int32>& Pair : Layer)
+			{
+				if (Columns.Num() <= Pair.Value)
+				{
+					Columns.SetNum(Pair.Value + 1);
+				}
+				Columns[Pair.Value].Add(Pair.Key);
+			}
+
+			FBlock Block;
+			auto Put = [this, &Block](UEdGraphNode* Node, const FVector2D& At)
+			{
+				Placed.Add(Node);
+				Pos.Add(Node, At);
+				Block.Nodes.Add(Node);
+				Block.Box += FBox2D(At, At + Size(Node));
+			};
+			Put(Root, FVector2D::ZeroVector);
+
+			double LeftEdge = 0.0; // left edge of the column to the right
+			for (int32 Column = 1; Column < Columns.Num(); ++Column)
+			{
+				double Width = 0.0;
+				for (UEdGraphNode* Node : Columns[Column])
+				{
+					Width = FMath::Max(Width, Size(Node).X);
+				}
+				const double RightEdge = LeftEdge - Settings->DataSpacingX;
+
+				// Where each node wants to be: its output pin on the row of the pin it feeds in the nearest column.
+				struct FWant
+				{
+					UEdGraphNode* Node;
+					double Y;
+					double Order; // consumer row, then pin order, so equal wishes keep the pin order
+				};
+				TArray<FWant> Wants;
+				for (UEdGraphNode* Node : Columns[Column])
+				{
+					FWant Want{Node, 0.0, TNumericLimits<double>::Max()};
+					int32 Nearest = TNumericLimits<int32>::Max();
+					for (UEdGraphPin* Pin : Node->Pins)
+					{
+						if (!IsShownPin(Pin) || Pin->Direction != EGPD_Output)
+						{
+							continue;
+						}
+						for (UEdGraphPin* Link : Pin->LinkedTo)
+						{
+							UEdGraphNode* Target = Link ? Link->GetOwningNode() : nullptr;
+							const int32* TargetLayer = Target ? Layer.Find(Target) : nullptr;
+							if (!TargetLayer || *TargetLayer >= Column || !Pos.Contains(Target))
+							{
+								continue;
+							}
+							const double Row = Pos[Target].Y + PinY(Target, Link);
+							const int32 Gap = Column - *TargetLayer;
+							if (Gap < Nearest || (Gap == Nearest && Row < Want.Order))
+							{
+								Nearest = Gap;
+								Want.Y = Row - PinY(Node, Pin);
+								Want.Order = Row;
+							}
+						}
+					}
+					Wants.Add(Want);
+				}
+				Algo::StableSort(Wants, [](const FWant& A, const FWant& B) { return A.Order != B.Order ? A.Order < B.Order : A.Y < B.Y; });
+
+				bool bAny = false;
+				double Bottom = 0.0;
+				for (const FWant& Want : Wants)
+				{
+					const double Y = bAny ? FMath::Max(Want.Y, Bottom + Settings->DataSpacingY) : Want.Y;
+					Put(Want.Node, FVector2D(RightEdge - Size(Want.Node).X, Y));
+					Bottom = Y + Size(Want.Node).Y;
+					bAny = true;
+				}
+				LeftEdge = RightEdge - Width;
+			}
 			return Block;
+		}
+
+		bool HasLinkedInput(const UEdGraphNode* Node) const
+		{
+			for (const UEdGraphPin* Pin : Node->Pins)
+			{
+				if (IsShownPin(Pin) && Pin->Direction == EGPD_Input && Pin->LinkedTo.Num())
+				{
+					return true;
+				}
+			}
+			return false;
 		}
 
 		/** Y of the exec wire through Node (its first exec input pin, else its first exec output), or -1 if it has none. */
@@ -2128,11 +2269,14 @@ namespace
 					Stack(LayoutChain(Node), Settings->ChainSpacingY);
 				}
 			}
-			for (UEdGraphNode* Node : ByPosition) // data trees with no exec consumer, last node first
+			for (const bool bTreesFirst : {true, false}) // data trees with no exec consumer (a material, an anim graph), then loose nodes
 			{
-				if (!Placed.Contains(Node) && !FeedsUnplaced(Node))
+				for (UEdGraphNode* Node : ByPosition)
 				{
-					Stack(LayoutDataRoot(Node), Settings->BranchSpacingY);
+					if (!Placed.Contains(Node) && !FeedsUnplaced(Node) && (!bTreesFirst || HasLinkedInput(Node)))
+					{
+						Stack(LayoutDataRoot(Node), bTreesFirst ? Settings->ChainSpacingY : Settings->BranchSpacingY);
+					}
 				}
 			}
 			for (UEdGraphNode* Node : ByPosition)
@@ -2278,6 +2422,7 @@ namespace
 			else
 			{
 				Graph->MarkPackageDirty();
+				SyncMaterial(Graph);
 			}
 		}
 
@@ -2425,6 +2570,7 @@ namespace
 			else
 			{
 				Graph->MarkPackageDirty();
+				SyncMaterial(Graph);
 			}
 		}
 		Report.Overlaps = CountOverlaps();
@@ -2471,6 +2617,56 @@ namespace
 			}
 		}
 		return nullptr;
+	}
+
+	/**
+	 * A material graph's nodes are views of the material's expressions, which keep their own editor position and are
+	 * what gets saved. Copy the new node positions (and comment boxes) to them, and mark the material editor dirty.
+	 */
+	void SyncMaterial(UEdGraph* Graph)
+	{
+		UMaterialGraph* MaterialGraph = Cast<UMaterialGraph>(Graph);
+		if (!MaterialGraph)
+		{
+			return;
+		}
+		for (UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (UMaterialGraphNode* ExpressionNode = Cast<UMaterialGraphNode>(Node))
+			{
+				UMaterialExpression* Expression = ExpressionNode->MaterialExpression;
+				if (Expression && (Expression->MaterialExpressionEditorX != Node->NodePosX || Expression->MaterialExpressionEditorY != Node->NodePosY))
+				{
+					Expression->Modify(false);
+					Expression->MaterialExpressionEditorX = Node->NodePosX;
+					Expression->MaterialExpressionEditorY = Node->NodePosY;
+				}
+			}
+			else if (UMaterialGraphNode_Comment* CommentNode = Cast<UMaterialGraphNode_Comment>(Node))
+			{
+				UMaterialExpressionComment* Comment = CommentNode->MaterialExpressionComment;
+				if (Comment && (Comment->MaterialExpressionEditorX != Node->NodePosX || Comment->MaterialExpressionEditorY != Node->NodePosY
+					|| Comment->SizeX != CommentNode->NodeWidth || Comment->SizeY != CommentNode->NodeHeight))
+				{
+					Comment->Modify(false);
+					Comment->MaterialExpressionEditorX = Node->NodePosX;
+					Comment->MaterialExpressionEditorY = Node->NodePosY;
+					Comment->SizeX = CommentNode->NodeWidth;
+					Comment->SizeY = CommentNode->NodeHeight;
+				}
+			}
+			else if (Node && Node->IsA<UMaterialGraphNode_Root>() && MaterialGraph->Material)
+			{
+				UMaterial* Material = MaterialGraph->Material;
+				if (Material->EditorX != Node->NodePosX || Material->EditorY != Node->NodePosY)
+				{
+					Material->Modify(false);
+					Material->EditorX = Node->NodePosX;
+					Material->EditorY = Node->NodePosY;
+				}
+			}
+		}
+		MaterialGraph->MaterialDirtyDelegate.ExecuteIfBound();
 	}
 
 	void Notify(const FText& Text, bool bSuccess)
@@ -2585,11 +2781,22 @@ TArray<TSharedRef<SGraphPanel>> FindVisiblePanels(TFunctionRef<bool(const UEdGra
 	return Out;
 }
 
+bool IsSupportedGraph(const UEdGraph* Graph)
+{
+	const UEdGraphSchema* Schema = Graph ? Graph->GetSchema() : nullptr;
+	return Schema && (Schema->IsA<UEdGraphSchema_K2>() || Schema->IsA<UMaterialGraphSchema>());
+}
+
 void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, ERunMode Mode)
 {
 	UEdGraph* Graph = Panel->GetGraphObj();
 	if (!Graph)
 	{
+		return;
+	}
+	if (!IsSupportedGraph(Graph))
+	{
+		Notify(LOCTEXT("Unsupported", "GraphTidyForVinnie: this kind of graph is not supported. Blueprint, anim and material graphs are."), false);
 		return;
 	}
 	const bool bWholeGraph = Mode == ERunMode::Graph;

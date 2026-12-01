@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0 (2026-12-01)
+
+- Materials and anim graphs. Graphs with no exec wires are laid out in columns from their end node (Material output,
+  Output Pose, a material function output) to the left. A node's column is its longest path to the end node, so every
+  wire runs forward, even from a node used in several places. Each node lines up with the pin it feeds; nodes in a
+  column never overlap. Loose data trees in Blueprints use the same layout.
+- Materials keep the layout. New positions are written to the material's expressions, comments and output node, so
+  they survive Apply and Save, and the material editor shows the change as unsaved. One Ctrl+Z undoes it.
+- Tidy button on the material and material function editor toolbars too, and the right-click entries in material
+  graphs.
+- Whole graph: connected trees are placed first, loose nodes after them.
+- Unsupported graphs (state machines, Behavior Trees, Niagara, Sound Cues, ...) now show a message and change nothing,
+  instead of being laid out with rules made for other graphs.
+
 ## 0.6.0 (2026-12-01)
 
 - Straighten Only (Alt+Q). Nodes move up or down so wires run level, never sideways. Works on the selected chains, or
