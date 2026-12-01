@@ -24,6 +24,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "GraphTidyForVinnie", meta = (DevelopmentOnly))
 	static FString FormatChains(UEdGraph* Graph, const TArray<FString>& NodeNames);
 
+	/** Straighten Only on a whole graph: nodes move up or down so wires run level, never sideways. */
+	UFUNCTION(BlueprintCallable, Category = "GraphTidyForVinnie", meta = (DevelopmentOnly))
+	static FString StraightenGraph(UEdGraph* Graph);
+
 	/** Counts pairs of overlapping nodes (comments excluded), using the same size source as the formatter. */
 	UFUNCTION(BlueprintCallable, Category = "GraphTidyForVinnie", meta = (DevelopmentOnly))
 	static int32 CountOverlaps(UEdGraph* Graph);

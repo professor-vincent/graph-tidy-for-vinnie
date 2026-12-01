@@ -59,17 +59,37 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Layout")
 	bool bAlignReturnNodes = true;
 
+	/**
+	 * Node left edges land on the editor's snap grid, and each chain moves as one so its first node's top edge does too.
+	 * Wires stay straight: nodes inside a chain keep their heights relative to each other.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Layout")
+	bool bSnapToGrid = false;
+
+	/**
+	 * Nodes inside a comment box whose text contains this tag are never moved, by any command. The box is left as it is.
+	 * Matching ignores case. Empty: off.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Layout")
+	FString NoTidyTag = TEXT("[NoTidy]");
+
 	/** Padding around nodes when a comment box is refitted. */
 	UPROPERTY(config, EditAnywhere, Category = "Comments", meta = (ClampMin = "0", ClampMax = "200"))
 	float CommentPadding = 30.f;
 
-	/** Resize comment boxes so they wrap the nodes they held before formatting. */
+	/**
+	 * Resize comment boxes so they wrap the nodes they held before formatting. Comment boxes are never created or
+	 * deleted. A box that held several chains keeps them next to each other and wraps all of them; it is left as it
+	 * was only when the new box would cover nodes it did not hold. A box inside another box is fitted first, and the
+	 * outer one grows around it.
+	 */
 	UPROPERTY(config, EditAnywhere, Category = "Comments")
 	bool bRefitComments = true;
 
 	/**
 	 * A comment box that held a chain's first node (usually the event), and is the only comment on that chain, is
-	 * refitted around the whole formatted chain instead of only the nodes it covered before.
+	 * refitted around the whole formatted chain instead of only the nodes it covered before. A box that held only part
+	 * of a chain is refitted around that part.
 	 */
 	UPROPERTY(config, EditAnywhere, Category = "Comments", meta = (EditCondition = "bRefitComments"))
 	bool bCommentFollowsChain = true;

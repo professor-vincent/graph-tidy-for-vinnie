@@ -95,6 +95,7 @@ namespace
 		}
 
 		FReport Run(const TArray<UEdGraphNode*>* Seeds);
+		FReport Straighten(const TArray<UEdGraphNode*>* Seeds);
 		int32 CountOverlaps();
 
 	private:
@@ -116,8 +117,52 @@ namespace
 		{
 			UEdGraphNode_Comment* Comment = nullptr;
 			TArray<UEdGraphNode*> Inside;
+			TArray<UEdGraphNode_Comment*> Inner;          // comment boxes that sat inside this one
+			double Area = 0.0;
 		};
 		TArray<FCommentInfo> Comments;
+
+		TSet<UEdGraphNode*> Frozen;                       // nodes inside a NoTidy comment: never moved
+		TArray<FBox2D> FrozenBoxes;                       // those comment boxes, kept clear when chains are placed
+		TArray<UK2Node_Knot*> NewKnots;                   // reroute nodes this run added
+
+		static FBox2D CommentBox(const UEdGraphNode_Comment* Comment)
+		{
+			const FVector2D Min(Comment->NodePosX, Comment->NodePosY);
+			return FBox2D(Min, Min + FVector2D(Comment->NodeWidth, Comment->NodeHeight));
+		}
+
+		bool IsNoTidy(const UEdGraphNode_Comment* Comment) const
+		{
+			return !Settings->NoTidyTag.IsEmpty() && Comment->NodeComment.Contains(Settings->NoTidyTag, ESearchCase::IgnoreCase);
+		}
+
+		/** Takes the nodes inside NoTidy comment boxes out of the formatter's reach. */
+		void FreezeNoTidy()
+		{
+			for (UEdGraphNode* Node : Graph->Nodes)
+			{
+				UEdGraphNode_Comment* Comment = Cast<UEdGraphNode_Comment>(Node);
+				if (!Comment || !IsNoTidy(Comment))
+				{
+					continue;
+				}
+				const FBox2D Bounds = CommentBox(Comment);
+				FrozenBoxes.Add(Bounds);
+				for (UEdGraphNode* Other : Domain)
+				{
+					if (Bounds.IsInside(NodeBox(Other)))
+					{
+						Frozen.Add(Other);
+					}
+				}
+			}
+			for (UEdGraphNode* Node : Frozen)
+			{
+				Domain.Remove(Node);
+				Original.Remove(Node);
+			}
+		}
 
 		// ---- measuring ----
 
@@ -1048,14 +1093,14 @@ namespace
 			for (UEdGraphNode* Node : Graph->Nodes)
 			{
 				UEdGraphNode_Comment* Comment = Cast<UEdGraphNode_Comment>(Node);
-				if (!Comment)
+				if (!Comment || IsNoTidy(Comment))
 				{
-					continue;
+					continue; // a NoTidy box is never changed
 				}
-				const FVector2D Min(Comment->NodePosX, Comment->NodePosY);
-				const FBox2D Bounds(Min, Min + FVector2D(Comment->NodeWidth, Comment->NodeHeight));
+				const FBox2D Bounds = CommentBox(Comment);
 				FCommentInfo Info;
 				Info.Comment = Comment;
+				Info.Area = Bounds.GetArea();
 				for (UEdGraphNode* Other : Domain)
 				{
 					if (Bounds.IsInside(NodeBox(Other)))
@@ -1063,9 +1108,72 @@ namespace
 						Info.Inside.Add(Other);
 					}
 				}
+				for (UEdGraphNode* Other : Graph->Nodes)
+				{
+					UEdGraphNode_Comment* InnerComment = Cast<UEdGraphNode_Comment>(Other);
+					if (InnerComment && InnerComment != Comment && Bounds.IsInside(CommentBox(InnerComment)))
+					{
+						Info.Inner.Add(InnerComment);
+					}
+				}
 				if (Info.Inside.Num())
 				{
 					Comments.Add(MoveTemp(Info));
+				}
+			}
+			// Inner boxes are fitted first, so an outer box can grow around their new size.
+			Algo::StableSort(Comments, [](const FCommentInfo& A, const FCommentInfo& B) { return A.Area < B.Area; });
+		}
+
+		/** The outermost comment box that held Node before formatting, if any. */
+		UEdGraphNode_Comment* OuterCommentOf(UEdGraphNode* Node) const
+		{
+			const FCommentInfo* Best = nullptr;
+			for (const FCommentInfo& Info : Comments)
+			{
+				if (Info.Inside.Contains(Node) && (!Best || Info.Area > Best->Area))
+				{
+					Best = &Info;
+				}
+			}
+			return Best ? Best->Comment : nullptr;
+		}
+
+		/** The node a reroute's wire comes from, past any other reroutes. */
+		static UEdGraphNode* KnotSource(UK2Node_Knot* Knot)
+		{
+			for (int32 Depth = 0; Knot && Depth < 64; ++Depth)
+			{
+				const UEdGraphPin* In = Knot->GetInputPin();
+				UEdGraphNode* Source = In && In->LinkedTo.Num() && In->LinkedTo[0] ? In->LinkedTo[0]->GetOwningNode() : nullptr;
+				UK2Node_Knot* Next = Cast<UK2Node_Knot>(Source);
+				if (!Next)
+				{
+					return Source;
+				}
+				Knot = Next;
+			}
+			return nullptr;
+		}
+
+		/** The nodes a reroute's wire goes to, past any other reroutes. */
+		static void KnotTargets(UK2Node_Knot* Knot, TArray<UEdGraphNode*>& Out, int32 Depth = 0)
+		{
+			const UEdGraphPin* OutPin = Knot ? Knot->GetOutputPin() : nullptr;
+			if (!OutPin || Depth > 64)
+			{
+				return;
+			}
+			for (const UEdGraphPin* Link : OutPin->LinkedTo)
+			{
+				UEdGraphNode* Target = Link ? Link->GetOwningNode() : nullptr;
+				if (UK2Node_Knot* Next = Cast<UK2Node_Knot>(Target))
+				{
+					KnotTargets(Next, Out, Depth + 1);
+				}
+				else if (Target)
+				{
+					Out.Add(Target);
 				}
 			}
 		}
@@ -1091,6 +1199,7 @@ namespace
 				}
 			}
 
+			TSet<UEdGraphNode_Comment*> Changed;
 			for (const FCommentInfo& Info : Comments)
 			{
 				bool bTouched = false;
@@ -1101,38 +1210,93 @@ namespace
 					Chains.Add(Chain ? *Chain : (Pushed.Contains(Node) ? PushedKey : INDEX_NONE));
 					bTouched |= Moved.Contains(Node); // nothing inside moved: leave the box as the user set it
 				}
+				for (UEdGraphNode_Comment* InnerComment : Info.Inner)
+				{
+					bTouched |= Changed.Contains(InnerComment);
+				}
 				if (!bTouched || (Chains.Num() == 1 && Chains.Contains(PushedKey)))
 				{
 					continue; // a box around pushed nodes only was moved with them in PushAside
 				}
-				if (Chains.Num() > 1)
+
+				// Wrap the nodes the box held. A box that held a chain's first node, and is the only box on that chain,
+				// labels the whole chain: wrap all of it, not only the nodes it happened to cover before.
+				TSet<UEdGraphNode*> Wrap;
+				for (UEdGraphNode* Node : Info.Inside)
 				{
-					++Report.CommentsSkipped; // it held nodes of several chains, which now sit apart: a refit would cover the gap
-					continue;
+					Wrap.Add(Node);
 				}
-				// A comment that held the chain's first node, and is the only comment on that chain, labels the whole
-				// chain: wrap all of it, not only the nodes it happened to cover before.
-				const TArray<UEdGraphNode*>* Wrap = &Info.Inside;
-				const int32 Chain = *Chains.CreateConstIterator();
-				if (Settings->bCommentFollowsChain && ChainMembers.IsValidIndex(Chain) && Info.Inside.Contains(ChainMembers[Chain][0])
-					&& CommentsPerChain.FindRef(Chain) == 1)
+				for (int32 Chain : Chains)
 				{
-					Wrap = &ChainMembers[Chain];
+					if (Settings->bCommentFollowsChain && ChainMembers.IsValidIndex(Chain) && Info.Inside.Contains(ChainMembers[Chain][0])
+						&& CommentsPerChain.FindRef(Chain) == 1)
+					{
+						Wrap.Append(ChainMembers[Chain]);
+					}
+				}
+				// Reroute nodes on wires between wrapped nodes belong inside too.
+				for (UK2Node_Knot* Knot : NewKnots)
+				{
+					if (Wrap.Contains(Knot) || !Wrap.Contains(KnotSource(Knot)))
+					{
+						continue;
+					}
+					TArray<UEdGraphNode*> Targets;
+					KnotTargets(Knot, Targets);
+					if (Targets.ContainsByPredicate([&Wrap](UEdGraphNode* Target) { return Wrap.Contains(Target); }))
+					{
+						Wrap.Add(Knot);
+					}
 				}
 
 				FBox2D Union(ForceInit);
-				for (UEdGraphNode* Node : *Wrap)
+				for (UEdGraphNode* Node : Wrap)
 				{
 					Union += FBox2D(FVector2D(Node->NodePosX, Node->NodePosY), FVector2D(Node->NodePosX, Node->NodePosY) + Size(Node));
 				}
 				const double Pad = Settings->CommentPadding;
 				const double Title = Info.Comment->FontSize + 26.0;
+				FBox2D NewBox(FVector2D(Union.Min.X - Pad, Union.Min.Y - Pad - Title), FVector2D(Union.Max.X + Pad, Union.Max.Y + Pad));
+				for (UEdGraphNode_Comment* InnerComment : Info.Inner)
+				{
+					NewBox += CommentBox(InnerComment).ExpandBy(Pad * 0.5);
+				}
+
+				// A box that held several chains must not take in nodes it did not hold.
+				if (Chains.Num() > 1)
+				{
+					const FBox2D Inner = NewBox.ExpandBy(-1.0);
+					bool bForeign = false;
+					for (UEdGraphNode* Node : Graph->Nodes)
+					{
+						if (Node && !IsComment(Node) && !Wrap.Contains(Node) && Inner.Intersect(FBox2D(FVector2D(Node->NodePosX, Node->NodePosY), FVector2D(Node->NodePosX, Node->NodePosY) + Size(Node))))
+						{
+							bForeign = true;
+							break;
+						}
+					}
+					if (bForeign)
+					{
+						++Report.CommentsSkipped;
+						continue;
+					}
+				}
+
 				UEdGraphNode_Comment* Comment = Info.Comment;
+				const int32 X = FMath::RoundToInt(NewBox.Min.X);
+				const int32 Y = FMath::RoundToInt(NewBox.Min.Y);
+				const int32 W = FMath::RoundToInt(NewBox.GetSize().X);
+				const int32 H = FMath::RoundToInt(NewBox.GetSize().Y);
+				if (Comment->NodePosX == X && Comment->NodePosY == Y && Comment->NodeWidth == W && Comment->NodeHeight == H)
+				{
+					continue;
+				}
 				Comment->Modify();
-				Comment->NodePosX = FMath::RoundToInt(Union.Min.X - Pad);
-				Comment->NodePosY = FMath::RoundToInt(Union.Min.Y - Pad - Title);
-				Comment->NodeWidth = FMath::RoundToInt(Union.GetSize().X + 2.0 * Pad);
-				Comment->NodeHeight = FMath::RoundToInt(Union.GetSize().Y + 2.0 * Pad + Title);
+				Comment->NodePosX = X;
+				Comment->NodePosY = Y;
+				Comment->NodeWidth = W;
+				Comment->NodeHeight = H;
+				Changed.Add(Comment);
 				++Report.CommentsRefit;
 			}
 		}
@@ -1554,6 +1718,10 @@ namespace
 			{
 				Obstacles.Add({BodyBox(Node).ExpandBy(-2.0), nullptr, false});
 			}
+			for (UEdGraphNode* Node : Frozen)
+			{
+				Obstacles.Add({BodyBox(Node).ExpandBy(-2.0), nullptr, IsKnot(Node)});
+			}
 
 			TArray<FRoute> Routes;
 			for (UEdGraphNode* Node : Graph->Nodes)
@@ -1626,6 +1794,39 @@ namespace
 			for (UK2Node_Knot* Knot : Added)
 			{
 				Knot->PostReconstructNode(); // takes the type of the wire it sits on
+			}
+		}
+
+		/**
+		 * Snap To Grid: each chain moves as one, so its first node's top-left corner lands on the grid (relative heights,
+		 * and so straight wires, are kept). Then every node's left edge is rounded to the grid.
+		 */
+		void SnapToGrid()
+		{
+			const double Grid = FMath::Max(1u, SNodePanel::GetSnapGridSize());
+			auto Snap = [Grid](double Value) { return FMath::RoundToDouble(Value / Grid) * Grid; };
+			for (const TArray<UEdGraphNode*>& Members : ChainMembers)
+			{
+				const FVector2D* First = Members.Num() ? Pos.Find(Members[0]) : nullptr;
+				if (!First)
+				{
+					continue;
+				}
+				const double DeltaY = Snap(First->Y) - First->Y;
+				for (UEdGraphNode* Node : Members)
+				{
+					if (FVector2D* At = Pos.Find(Node))
+					{
+						At->Y += DeltaY;
+					}
+				}
+			}
+			for (TPair<UEdGraphNode*, FVector2D>& Pair : Pos)
+			{
+				if (!Pushed.Contains(Pair.Key))
+				{
+					Pair.Value.X = Snap(Pair.Value.X);
+				}
 			}
 		}
 
@@ -1726,6 +1927,7 @@ namespace
 	FReport FFormatter::Run(const TArray<UEdGraphNode*>* Seeds)
 	{
 		FReport Report;
+		FreezeNoTidy();
 
 		auto SortByOriginal = [this](TArray<UEdGraphNode*>& Nodes)
 		{
@@ -1941,13 +2143,48 @@ namespace
 				}
 			}
 
+			// Chains that sat in one comment box stay together, stacked in their old order, so the box can wrap them all.
+			// A group is placed as one piece and never split over two columns.
+			struct FGroup
+			{
+				TArray<int32> Members;   // indices into Blocks
+				FBox2D Box = FBox2D(ForceInit);
+				double Gap = 0.0;
+			};
+			TArray<FGroup> Groups;
+			TMap<UEdGraphNode_Comment*, int32> GroupOfComment;
+			for (int32 Index = 0; Index < Blocks.Num(); ++Index)
+			{
+				const FBlock& Block = Blocks[Index].Key;
+				UEdGraphNode_Comment* Comment = Block.Nodes.Num() ? OuterCommentOf(Block.Nodes[0]) : nullptr;
+				int32* Existing = Comment ? GroupOfComment.Find(Comment) : nullptr;
+				FGroup& Group = Existing ? Groups[*Existing] : Groups.AddDefaulted_GetRef();
+				if (Comment && !Existing)
+				{
+					GroupOfComment.Add(Comment, Groups.Num() - 1);
+				}
+				Group.Members.Add(Index);
+			}
+			for (FGroup& Group : Groups)
+			{
+				double Cursor = 0.0;
+				for (int32 Index : Group.Members)
+				{
+					FBlock& Block = Blocks[Index].Key;
+					Translate(Block, FVector2D(-Block.Box.Min.X, Cursor - Block.Box.Min.Y));
+					Cursor = Block.Box.Max.Y + Blocks[Index].Value;
+					Group.Box += Block.Box;
+					Group.Gap = Blocks[Index].Value;
+				}
+			}
+
 			double Area = 0.0;
 			double Tallest = 0.0;
-			for (const TPair<FBlock, double>& Entry : Blocks)
+			for (const FGroup& Group : Groups)
 			{
-				const FVector2D BlockSize = Entry.Key.Box.GetSize();
-				Area += (BlockSize.X + Settings->ChainSpacingX) * (BlockSize.Y + Entry.Value);
-				Tallest = FMath::Max(Tallest, BlockSize.Y);
+				const FVector2D GroupSize = Group.Box.GetSize();
+				Area += (GroupSize.X + Settings->ChainSpacingX) * (GroupSize.Y + Group.Gap);
+				Tallest = FMath::Max(Tallest, GroupSize.Y);
 			}
 			const double ColumnHeight = Settings->bPackChains
 				? FMath::Max(Tallest, FMath::Sqrt(Area / FMath::Max(0.1, static_cast<double>(Settings->PackAspectRatio))))
@@ -1955,21 +2192,41 @@ namespace
 			double Left = Min.X;
 			double Cursor = Min.Y;
 			double ColumnWidth = 0.0;
-			for (TPair<FBlock, double>& Entry : Blocks)
+			for (FGroup& Group : Groups)
 			{
-				FBlock& Block = Entry.Key;
-				const FVector2D BlockSize = Block.Box.GetSize();
-				if (Cursor > Min.Y && Cursor + BlockSize.Y > Min.Y + ColumnHeight)
+				const FVector2D GroupSize = Group.Box.GetSize();
+				// Find a spot in the column that keeps clear of NoTidy boxes; start a new column when it runs out.
+				for (int32 Guard = 0; Guard < 1000; ++Guard)
 				{
-					Left += ColumnWidth + Settings->ChainSpacingX;
-					Cursor = Min.Y;
-					ColumnWidth = 0.0;
+					if (Cursor > Min.Y && Cursor + GroupSize.Y > Min.Y + ColumnHeight)
+					{
+						Left += ColumnWidth + Settings->ChainSpacingX;
+						Cursor = Min.Y;
+						ColumnWidth = 0.0;
+					}
+					const FBox2D Target = FBox2D(FVector2D(Left, Cursor), FVector2D(Left, Cursor) + GroupSize).ExpandBy(FVector2D(Settings->ChainSpacingX, Settings->ChainSpacingY) * 0.5);
+					const FBox2D* Hit = FrozenBoxes.FindByPredicate([&Target](const FBox2D& Box) { return Box.Intersect(Target); });
+					if (!Hit)
+					{
+						break;
+					}
+					Cursor = Hit->Max.Y + Settings->ChainSpacingY;
+					ColumnWidth = FMath::Max(ColumnWidth, Hit->Max.X - Left);
 				}
-				Translate(Block, FVector2D(Left - Block.Box.Min.X, Cursor - Block.Box.Min.Y));
-				Cursor = Block.Box.Max.Y + Entry.Value;
-				ColumnWidth = FMath::Max(ColumnWidth, BlockSize.X);
-				Assign(Block);
+				const FVector2D Delta(Left - Group.Box.Min.X, Cursor - Group.Box.Min.Y);
+				for (int32 Index : Group.Members)
+				{
+					Translate(Blocks[Index].Key, Delta);
+					Assign(Blocks[Index].Key);
+				}
+				Cursor += GroupSize.Y + Group.Gap;
+				ColumnWidth = FMath::Max(ColumnWidth, GroupSize.X);
 			}
+		}
+
+		if (Settings->bSnapToGrid)
+		{
+			SnapToGrid();
 		}
 
 		for (const TPair<UEdGraphNode*, FVector2D>& Pair : Pos)
@@ -1991,6 +2248,7 @@ namespace
 		{
 			TArray<UK2Node_Knot*> Added;
 			AddReroutes(Added);
+			NewKnots = Added;
 			Report.ReroutesAdded = Added.Num();
 			Report.bReroutesChanged = KnotSignature(Added) != OldReroutes;
 		}
@@ -2023,6 +2281,152 @@ namespace
 			}
 		}
 
+		Report.Overlaps = CountOverlaps();
+		Report.EstimatedSizes = Estimated;
+		return Report;
+	}
+
+	FReport FFormatter::Straighten(const TArray<UEdGraphNode*>* Seeds)
+	{
+		FReport Report;
+		FreezeNoTidy();
+
+		TSet<UEdGraphNode*> Scope;
+		if (Seeds)
+		{
+			for (UEdGraphNode* Seed : *Seeds)
+			{
+				if (Seed && Domain.Contains(Seed))
+				{
+					CollectChain(FindChainStart(Seed), Scope);
+				}
+			}
+		}
+		else
+		{
+			Scope = Domain;
+		}
+		TArray<UEdGraphNode*> ExecNodes;
+		TArray<UEdGraphNode*> DataNodes;
+		for (UEdGraphNode* Node : Scope)
+		{
+			if (!IsKnot(Node)) // reroute nodes sit on their lanes
+			{
+				(IsExecNode(Node) ? ExecNodes : DataNodes).Add(Node);
+			}
+		}
+		if (ExecNodes.IsEmpty() && DataNodes.IsEmpty())
+		{
+			return Report;
+		}
+
+		const bool bOuterTransaction = GEditor && GEditor->IsTransactionActive();
+		FScopedTransaction Transaction(LOCTEXT("Straighten", "GraphTidyForVinnie: Straighten"));
+		Graph->Modify();
+		if (Settings->bRefitComments)
+		{
+			CaptureComments();
+		}
+
+		auto BoxAt = [this](UEdGraphNode* Node, double Y)
+		{
+			const FVector2D At(Node->NodePosX, Y);
+			return FBox2D(At, At + Size(Node) - FVector2D(Settings->NodeMargin, Settings->NodeMargin * 0.5));
+		};
+		// Moves Node so Pin lines up with Other (a pin on another node), unless it would land on a node.
+		auto Level = [this, &Report, &BoxAt](UEdGraphNode* Node, UEdGraphPin* Pin, UEdGraphPin* Other)
+		{
+			UEdGraphNode* OtherNode = Other->GetOwningNode();
+			const int32 Y = FMath::RoundToInt(OtherNode->NodePosY + PinY(OtherNode, Other) - PinY(Node, Pin));
+			if (Y == Node->NodePosY)
+			{
+				return;
+			}
+			const FBox2D Box = BoxAt(Node, Y).ExpandBy(-1.0);
+			for (UEdGraphNode* Any : Graph->Nodes)
+			{
+				if (Any && Any != Node && !IsComment(Any) && Box.Intersect(BoxAt(Any, Any->NodePosY)))
+				{
+					return;
+				}
+			}
+			Node->Modify();
+			Node->NodePosY = Y;
+			Moved.Add(Node);
+			++Report.NodesMoved;
+		};
+
+		// Exec nodes left to right, each after the node its exec wire comes from.
+		ExecNodes.Sort([](const UEdGraphNode& A, const UEdGraphNode& B) { return A.NodePosX < B.NodePosX; });
+		for (UEdGraphNode* Node : ExecNodes)
+		{
+			for (UEdGraphPin* Pin : Node->Pins)
+			{
+				if (!IsShownPin(Pin) || Pin->Direction != EGPD_Input || !IsExecPin(Pin) || Pin->LinkedTo.IsEmpty())
+				{
+					continue;
+				}
+				UEdGraphPin* const* From = Pin->LinkedTo.FindByPredicate([this, Node](UEdGraphPin* Link)
+				{
+					UEdGraphNode* Source = Link ? Link->GetOwningNode() : nullptr;
+					return Source && Source != Node && Source->NodePosX + Size(Source).X - Settings->NodeMargin <= Node->NodePosX;
+				});
+				if (From)
+				{
+					Level(Node, Pin, *From);
+				}
+				break; // only the first wired exec input
+			}
+		}
+		// Data nodes right to left, each after the node it feeds.
+		DataNodes.Sort([](const UEdGraphNode& A, const UEdGraphNode& B) { return A.NodePosX > B.NodePosX; });
+		for (UEdGraphNode* Node : DataNodes)
+		{
+			for (UEdGraphPin* Pin : Node->Pins)
+			{
+				if (!IsShownPin(Pin) || Pin->Direction != EGPD_Output || Pin->LinkedTo.IsEmpty())
+				{
+					continue;
+				}
+				UEdGraphPin* const* To = Pin->LinkedTo.FindByPredicate([this, Node](UEdGraphPin* Link)
+				{
+					UEdGraphNode* Target = Link ? Link->GetOwningNode() : nullptr;
+					return Target && Target != Node && Node->NodePosX + Size(Node).X - Settings->NodeMargin <= Target->NodePosX;
+				});
+				if (To)
+				{
+					Level(Node, Pin, *To);
+				}
+				break; // only the first wired output
+			}
+		}
+
+		if (Settings->bRefitComments)
+		{
+			RefitComments(Report);
+		}
+		if (Report.NodesMoved == 0 && Report.CommentsRefit == 0)
+		{
+			if (!bOuterTransaction)
+			{
+				Transaction.Cancel();
+			}
+		}
+		else
+		{
+			if (Report.CommentsRefit > 0)
+			{
+				Graph->NotifyGraphChanged();
+			}
+			if (UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForGraph(Graph))
+			{
+				FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+			}
+			else
+			{
+				Graph->MarkPackageDirty();
+			}
+		}
 		Report.Overlaps = CountOverlaps();
 		Report.EstimatedSizes = Estimated;
 		return Report;
@@ -2100,6 +2504,18 @@ FReport FormatGraph(UEdGraph* Graph, const TSharedPtr<SGraphPanel>& Panel, const
 	return Report;
 }
 
+FReport StraightenGraph(UEdGraph* Graph, const TSharedPtr<SGraphPanel>& Panel, const TArray<UEdGraphNode*>* Seeds)
+{
+	if (!Graph)
+	{
+		return FReport();
+	}
+	FFormatter Formatter(Graph, Panel);
+	const FReport Report = Formatter.Straighten(Seeds);
+	UE_LOG(LogGraphTidyForVinnie, Log, TEXT("%s %s straighten: %s"), *GetNameSafe(Graph->GetOuter()), *Graph->GetName(), *Report.ToString());
+	return Report;
+}
+
 int32 CountOverlaps(UEdGraph* Graph, const TSharedPtr<SGraphPanel>& Panel)
 {
 	if (!Graph)
@@ -2128,13 +2544,56 @@ TSharedPtr<SGraphPanel> FindVisiblePanel(const UEdGraph* Graph)
 	return nullptr;
 }
 
-void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
+namespace
+{
+	void CollectPanels(const TSharedRef<SWidget>& Widget, TFunctionRef<bool(const UEdGraph*)> Match, TArray<TSharedRef<SGraphPanel>>& Out, int32 Depth)
+	{
+		if (Widget->GetType() == GraphPanelType)
+		{
+			TSharedRef<SGraphPanel> Panel = StaticCastSharedRef<SGraphPanel>(Widget);
+			if (Panel->GetGraphObj() && Match(Panel->GetGraphObj()))
+			{
+				Out.Add(Panel);
+			}
+			return;
+		}
+		if (Depth > 256 || !Widget->GetVisibility().IsVisible())
+		{
+			return;
+		}
+		FChildren* Children = Widget->GetChildren();
+		for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
+		{
+			CollectPanels(Children->GetChildAt(Index), Match, Out, Depth + 1);
+		}
+	}
+}
+
+TArray<TSharedRef<SGraphPanel>> FindVisiblePanels(TFunctionRef<bool(const UEdGraph*)> Match)
+{
+	TArray<TSharedRef<SGraphPanel>> Out;
+	if (!FSlateApplication::IsInitialized())
+	{
+		return Out;
+	}
+	TArray<TSharedRef<SWindow>> Windows;
+	FSlateApplication::Get().GetAllVisibleWindowsOrdered(Windows);
+	for (const TSharedRef<SWindow>& Window : Windows)
+	{
+		CollectPanels(Window, Match, Out, 0);
+	}
+	return Out;
+}
+
+void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, ERunMode Mode)
 {
 	UEdGraph* Graph = Panel->GetGraphObj();
 	if (!Graph)
 	{
 		return;
 	}
+	const bool bWholeGraph = Mode == ERunMode::Graph;
+	const bool bStraighten = Mode == ERunMode::Straighten;
 
 	TArray<TWeakObjectPtr<UEdGraphNode>> Seeds;
 	if (!bWholeGraph)
@@ -2146,7 +2605,7 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 				Seeds.Add(Node);
 			}
 		}
-		if (Seeds.IsEmpty())
+		if (Seeds.IsEmpty() && !bStraighten) // Straighten with nothing selected: the whole graph
 		{
 			Notify(LOCTEXT("NoSelection", "GraphTidyForVinnie: select a node of the chain to format (Alt+Shift+F formats the whole graph)."), false);
 			return;
@@ -2169,6 +2628,7 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 		TWeakObjectPtr<UEdGraph> Graph;
 		TArray<TWeakObjectPtr<UEdGraphNode>> Seeds;
 		bool bWholeGraph = false;
+		bool bStraighten = false;
 		bool bRestoreView = false;
 		FVector2D OldOffset = FVector2D::ZeroVector;
 		float OldZoom = 1.f;
@@ -2178,6 +2638,7 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 		bool bChanged = false;
 		FReport First;
 		int32 Reroutes = 0; // reroute nodes the last pass left in the graph
+		int32 Moved = 0;    // nodes moved over all passes (Straighten)
 	};
 	static constexpr int32 MaxPasses = 3;
 	static constexpr int32 SettleFrames = 3;
@@ -2187,6 +2648,7 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 	State->Graph = Graph;
 	State->Seeds = Seeds;
 	State->bWholeGraph = bWholeGraph;
+	State->bStraighten = bStraighten;
 
 	if (!FMath::IsNearlyEqual(Panel->GetZoomAmount(), 1.f, 0.01f))
 	{
@@ -2200,7 +2662,8 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 	}
 	if (GEditor)
 	{
-		State->Transaction = GEditor->BeginTransaction(bWholeGraph ? LOCTEXT("FormatGraph", "GraphTidyForVinnie: Format Graph") : LOCTEXT("FormatChain", "GraphTidyForVinnie: Format Chain"));
+		State->Transaction = GEditor->BeginTransaction(bStraighten ? LOCTEXT("Straighten", "GraphTidyForVinnie: Straighten")
+			: bWholeGraph ? LOCTEXT("FormatGraph", "GraphTidyForVinnie: Format Graph") : LOCTEXT("FormatChain", "GraphTidyForVinnie: Format Chain"));
 	}
 
 	auto Finish = [](const TSharedRef<FRunState>& Run)
@@ -2225,6 +2688,11 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 			return;
 		}
 		const FReport& Report = Run->First;
+		if (Run->bStraighten)
+		{
+			Notify(FText::Format(LOCTEXT("DoneStraighten", "GraphTidyForVinnie: straightened {0} nodes"), Run->Moved), true);
+			return;
+		}
 		FText Text = FText::Format(LOCTEXT("Done", "GraphTidyForVinnie: moved {0} nodes in {1} chains"), Report.NodesMoved, Report.Chains);
 		if (Report.GettersSplit)
 		{
@@ -2240,7 +2708,7 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 		}
 		if (Report.CommentsSkipped)
 		{
-			Text = FText::Format(LOCTEXT("DoneComments", "{0}. {1} comment boxes held several chains and were left as they were"), Text, Report.CommentsSkipped);
+			Text = FText::Format(LOCTEXT("DoneComments", "{0}. {1} comment boxes were left as they were: refitting them would cover nodes they did not hold"), Text, Report.CommentsSkipped);
 		}
 		Notify(Text, true);
 	};
@@ -2267,7 +2735,9 @@ void RunFromPanel(const TSharedRef<SGraphPanel>& Panel, bool bWholeGraph)
 				Nodes.Add(Node);
 			}
 		}
-		const FReport Report = FormatGraph(PinnedGraph, PinnedPanel, State->bWholeGraph ? nullptr : &Nodes);
+		const TArray<UEdGraphNode*>* SeedNodes = State->bWholeGraph || (State->bStraighten && Nodes.IsEmpty()) ? nullptr : &Nodes;
+		const FReport Report = State->bStraighten ? StraightenGraph(PinnedGraph, PinnedPanel, SeedNodes) : FormatGraph(PinnedGraph, PinnedPanel, SeedNodes);
+		State->Moved += Report.NodesMoved;
 		if (++State->Passes == 1)
 		{
 			State->First = Report;

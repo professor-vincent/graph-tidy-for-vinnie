@@ -23,6 +23,7 @@ public class GraphTidyForVinnie : ModuleRules
 			"KismetWidgets",
 			"BlueprintGraph",
 			"DeveloperSettings",
+			"ToolMenus",
 		});
 	}
 }

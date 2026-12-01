@@ -36,6 +36,15 @@ FString UGraphTidyForVinnieLibrary::FormatChains(UEdGraph* Graph, const TArray<F
 	return GraphTidyForVinnie::FormatGraph(Graph, GraphTidyForVinnie::FindVisiblePanel(Graph), &Seeds).ToString();
 }
 
+FString UGraphTidyForVinnieLibrary::StraightenGraph(UEdGraph* Graph)
+{
+	if (!Graph)
+	{
+		return TEXT("error: no graph");
+	}
+	return GraphTidyForVinnie::StraightenGraph(Graph, GraphTidyForVinnie::FindVisiblePanel(Graph), nullptr).ToString();
+}
+
 int32 UGraphTidyForVinnieLibrary::CountOverlaps(UEdGraph* Graph)
 {
 	return GraphTidyForVinnie::CountOverlaps(Graph, GraphTidyForVinnie::FindVisiblePanel(Graph));

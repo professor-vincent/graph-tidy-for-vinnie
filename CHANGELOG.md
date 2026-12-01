@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.0 (2026-12-01)
+
+- Straighten Only (Alt+Q). Nodes move up or down so wires run level, never sideways. Works on the selected chains, or
+  the whole graph when nothing is selected. A node that would land on another node stays where it is.
+- Tidy button on the Blueprint editor toolbar, and a GraphTidyForVinnie section in a node's right-click menu, with all
+  three commands.
+- `[NoTidy]` comment tag. Nodes inside a comment box whose text contains the tag are never moved, and the box is left
+  as it is. Format Whole Graph places the other chains around it. Setting: No Tidy Tag.
+- Snap To Grid (off). Node left edges land on the snap grid; each chain moves as one so wires stay straight.
+- Comment boxes stretch more often. A box that held several chains keeps them together and wraps all of them, instead
+  of being left as it was; it is skipped only when the new box would cover nodes it did not hold. Nested boxes are
+  fitted inside out, and reroute nodes between wrapped nodes stay inside the box. The plugin still never creates or
+  deletes a comment box.
+- A comment box that did not change is no longer counted as refitted, so a press needs fewer settle passes.
+
 ## 0.5.0 (2026-12-01)
 
 - Packed whole graph. Alt+Shift+F puts the chains in several columns of about equal height instead of one tall column,
