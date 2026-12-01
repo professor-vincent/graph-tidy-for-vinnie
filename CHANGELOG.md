@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.0 (2026-12-01)
+
+First stable release.
+
+- Alt+F keeps the chains it stacks clear of `[NoTidy]` comment boxes, as Format Whole Graph already did.
+- Reports include the time each format took (`ms=`), in the Output Log and from script functions.
+- Regression test: `Scripts/regression_test.py` formats copies of your Blueprints twice and checks that the second
+  format moves nothing and that no nodes overlap. `--stress` adds a random graph of about 1100 nodes.
+- New script function Make Stress Test Graph, for building large test graphs.
+- The plugin is no longer marked beta.
+
 ## 0.7.0 (2026-12-01)
 
 - Materials and anim graphs. Graphs with no exec wires are laid out in columns from their end node (Material output,

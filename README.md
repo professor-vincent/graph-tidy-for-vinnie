@@ -105,8 +105,8 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 - State machine graphs (states and transitions) and other graph types (Behavior Trees, Niagara, Sound Cues, ...) are
   not supported. The commands show a message there and change nothing. The graphs inside a state, and transition
   rules, are anim graphs and are supported.
-- Alt+F does not keep clear of `[NoTidy]` boxes: the chains below the first one can be placed over one. Format Whole
-  Graph does keep clear of them.
+- Alt+F keeps the chains it stacks clear of `[NoTidy]` boxes, but the first chain grows from where it is and can still
+  reach one. Nodes that Push Aside Unselected moves down can land on one too.
 
 ## Script access
 
@@ -117,9 +117,25 @@ graph = unreal.BlueprintEditorLibrary.find_event_graph(blueprint)
 unreal.GraphTidyForVinnieLibrary.format_graph(graph)                 # whole graph, returns a report string
 unreal.GraphTidyForVinnieLibrary.format_chains(graph, ["K2Node_Event_0"])
 unreal.GraphTidyForVinnieLibrary.straighten_graph(graph)
+unreal.GraphTidyForVinnieLibrary.make_stress_test_graph(graph, 20, 25, 1)  # about 1100 random nodes, for testing
 unreal.GraphTidyForVinnieLibrary.count_overlaps(graph)
 unreal.GraphTidyForVinnieLibrary.is_graph_visible(graph)             # True when real node sizes are available
 ```
+
+Each report ends with `ms=`, the time the format took.
+
+## Regression test
+
+`Scripts/regression_test.py` checks that formatting is stable (a second format moves nothing) and leaves no
+overlapping nodes, and prints how long each format took. Run it in the editor's Output Log (Python mode):
+
+```
+py "<plugin folder>/Scripts/regression_test.py" /Game/Path/BP_A /Game/Path/BP_B
+py "<plugin folder>/Scripts/regression_test.py" --stress
+```
+
+It formats copies in `/Game/__GraphTidyTest` and deletes them at the end (`--keep` keeps them), so your assets are
+never changed. `--stress` also builds and formats a random graph of about 1100 nodes (`--stress 40 25` for more).
 
 ## Rebuild the binaries
 
@@ -141,6 +157,7 @@ Source/GraphTidyForVinnie/   editor module
   Public/...Library.h        script functions
 Config/FilterPlugin.ini      extra files for packaging
 Scripts/Build.ps1            rebuilds Binaries/Win64
+Scripts/regression_test.py   regression and speed test (editor Python)
 ```
 
 ## License

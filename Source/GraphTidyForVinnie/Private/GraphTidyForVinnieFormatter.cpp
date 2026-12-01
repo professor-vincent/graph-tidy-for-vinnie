@@ -2230,6 +2230,17 @@ namespace
 				else
 				{
 					Translate(Block, FVector2D(Left - Block.Box.Min.X, Cursor - Block.Box.Min.Y));
+					// Keep clear of NoTidy boxes: move below any the chain would land on.
+					for (int32 Guard = 0; Guard < 1000; ++Guard)
+					{
+						const FBox2D Target = Block.Box.ExpandBy(FVector2D(Settings->DataSpacingX, Settings->ChainSpacingY) * 0.5);
+						const FBox2D* Hit = FrozenBoxes.FindByPredicate([&Target](const FBox2D& Box) { return Box.Intersect(Target); });
+						if (!Hit)
+						{
+							break;
+						}
+						Translate(Block, FVector2D(0.0, Hit->Max.Y + Settings->ChainSpacingY - Block.Box.Min.Y));
+					}
 				}
 				Cursor = Block.Box.Max.Y + Settings->ChainSpacingY;
 				Assign(Block);
@@ -2684,8 +2695,8 @@ namespace
 
 FString FReport::ToString() const
 {
-	return FString::Printf(TEXT("moved=%d pushed=%d chains=%d getters_split=%d comments_refit=%d comments_skipped=%d reroutes_added=%d reroutes_removed=%d overlaps=%d estimated_sizes=%d"),
-		NodesMoved, NodesPushed, Chains, GettersSplit, CommentsRefit, CommentsSkipped, ReroutesAdded, ReroutesRemoved, Overlaps, EstimatedSizes);
+	return FString::Printf(TEXT("moved=%d pushed=%d chains=%d getters_split=%d comments_refit=%d comments_skipped=%d reroutes_added=%d reroutes_removed=%d overlaps=%d estimated_sizes=%d ms=%.1f"),
+		NodesMoved, NodesPushed, Chains, GettersSplit, CommentsRefit, CommentsSkipped, ReroutesAdded, ReroutesRemoved, Overlaps, EstimatedSizes, Milliseconds);
 }
 
 FReport FormatGraph(UEdGraph* Graph, const TSharedPtr<SGraphPanel>& Panel, const TArray<UEdGraphNode*>* Seeds)
@@ -2694,8 +2705,10 @@ FReport FormatGraph(UEdGraph* Graph, const TSharedPtr<SGraphPanel>& Panel, const
 	{
 		return FReport();
 	}
+	const double Start = FPlatformTime::Seconds();
 	FFormatter Formatter(Graph, Panel);
-	const FReport Report = Formatter.Run(Seeds);
+	FReport Report = Formatter.Run(Seeds);
+	Report.Milliseconds = (FPlatformTime::Seconds() - Start) * 1000.0;
 	UE_LOG(LogGraphTidyForVinnie, Log, TEXT("%s %s: %s"), *GetNameSafe(Graph->GetOuter()), *Graph->GetName(), *Report.ToString());
 	return Report;
 }
@@ -2706,8 +2719,10 @@ FReport StraightenGraph(UEdGraph* Graph, const TSharedPtr<SGraphPanel>& Panel, c
 	{
 		return FReport();
 	}
+	const double Start = FPlatformTime::Seconds();
 	FFormatter Formatter(Graph, Panel);
-	const FReport Report = Formatter.Straighten(Seeds);
+	FReport Report = Formatter.Straighten(Seeds);
+	Report.Milliseconds = (FPlatformTime::Seconds() - Start) * 1000.0;
 	UE_LOG(LogGraphTidyForVinnie, Log, TEXT("%s %s straighten: %s"), *GetNameSafe(Graph->GetOuter()), *Graph->GetName(), *Report.ToString());
 	return Report;
 }

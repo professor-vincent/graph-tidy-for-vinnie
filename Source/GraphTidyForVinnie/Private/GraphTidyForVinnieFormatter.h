@@ -21,6 +21,7 @@ namespace GraphTidyForVinnie
 		bool bReroutesChanged = false; // false when the reroutes put back are the same as the ones removed
 		int32 Overlaps = 0;
 		int32 EstimatedSizes = 0;
+		double Milliseconds = 0.0;   // time spent in this pass
 		FString ToString() const;
 	};
 

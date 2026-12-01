@@ -28,6 +28,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "GraphTidyForVinnie", meta = (DevelopmentOnly))
 	static FString StraightenGraph(UEdGraph* Graph);
 
+	/**
+	 * Test helper: adds Chains custom events to a Blueprint graph, each followed by NodesPerChain nodes (Print String
+	 * with a To String data node, and a Branch every fifth node), scattered at random. About 2 * Chains * NodesPerChain
+	 * nodes in all. Use a throwaway Blueprint. Returns the number of nodes added. Undo with Ctrl+Z.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "GraphTidyForVinnie", meta = (DevelopmentOnly))
+	static int32 MakeStressTestGraph(UEdGraph* Graph, int32 Chains = 20, int32 NodesPerChain = 25, int32 Seed = 1);
+
 	/** Counts pairs of overlapping nodes (comments excluded), using the same size source as the formatter. */
 	UFUNCTION(BlueprintCallable, Category = "GraphTidyForVinnie", meta = (DevelopmentOnly))
 	static int32 CountOverlaps(UEdGraph* Graph);
