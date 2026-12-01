@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.1 (2026-12-01)
+
+- Wire rows. Data wires that pass over a column of data nodes (an event's pins wired to a node far to the right) keep
+  their source pin's row: the data nodes in that column move down below those rows, so the wires leave their pins
+  straight instead of looping above or below the whole chain.
+- One lane per output. All wires from one output pin that need a route share one lane, with a reroute node in front
+  of each target, so a value used by several nodes reads as one wire that splits.
+- Straighten Long Wires (on). A long wire that is not level runs straight from its source pin and bends just before
+  its target. Setting: Long Wire Length (400).
+- Reroute nodes stacked on neighbouring pin rows no longer block each other.
+
 ## 0.4.0 (2026-12-01)
 
 - Reroute nodes. A wire that would run backward, or straight through another node, is routed around the nodes along a

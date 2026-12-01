@@ -49,6 +49,9 @@ Change the shortcuts in Editor Preferences > General > Keyboard Shortcuts > Grap
   along a free horizontal lane, with a reroute node next to each pin. Several wires from one output share their first
   reroute node. Reroute nodes already in the formatted chains are taken out first and only the ones the new layout
   needs are put back, so hand-placed reroutes inside a formatted chain are replaced. Turn this off with Add Reroutes.
+- Wire rows: a data wire that passes over a column of data nodes keeps its source pin's row, and the data nodes of
+  that column move down below it. All wires from one output pin share one lane. A long wire that is not level runs
+  straight from its pin and bends just before its target (Straighten Long Wires, Long Wire Length).
 - Blueprint graphs: a pure variable getter or Self node used by several chains is split into one copy per chain, so no
   wire runs from one chain to another. Inside one chain it stays a single shared getter. Turn this off with Split
   Shared Getters in the settings.
@@ -65,7 +68,7 @@ Editor Preferences > Plugins > GraphTidyForVinnie:
 - comment padding, comment refit, comment follows chain;
 - merge-aware placement;
 - data level below the exec wire, and its offset;
-- reroutes on or off, their distance from the pin, and the spacing between lanes;
+- reroutes on or off, their distance from the pin, the spacing between lanes, straighten long wires;
 - getter split;
 - push aside unselected nodes.
 

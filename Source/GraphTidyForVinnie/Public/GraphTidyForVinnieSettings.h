@@ -98,6 +98,17 @@ public:
 	float RerouteLaneSpacing = 20.f;
 
 	/**
+	 * A long wire that is not level (a pin far to the right, a little higher or lower) runs straight from its source pin
+	 * and bends just before its target, instead of a long diagonal across the graph.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Reroutes", meta = (EditCondition = "bAddReroutes"))
+	bool bStraightenLongWires = true;
+
+	/** How long (horizontally) a wire must be before Straighten Long Wires applies. */
+	UPROPERTY(config, EditAnywhere, Category = "Reroutes", meta = (ClampMin = "100", ClampMax = "5000", EditCondition = "bAddReroutes && bStraightenLongWires"))
+	float LongWireLength = 400.f;
+
+	/**
 	 * Blueprint graphs only: a pure variable getter (or Self node) used by several chains is split into one getter per
 	 * chain, placed with that chain. This removes long wires from one chain to another. Inside one chain the getter
 	 * stays shared. Logic is unchanged: pure getters have no side effects.

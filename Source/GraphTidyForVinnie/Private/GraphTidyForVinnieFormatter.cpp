@@ -436,14 +436,23 @@ namespace
 		{
 			FBlock Block = PlaceSingle(Node);
 			FBlock Data = LayoutDataInputs(Node, -Settings->DataSpacingX);
-			if (Settings->bDataBelowExecLine && Data.Box.bIsValid)
+			if (Data.Box.bIsValid)
 			{
-				const float WireY = ExecWireY(Node);
-				const double LaneTop = WireY + Settings->DataLevelOffsetY;
-				if (WireY >= 0.f && Data.Box.Min.Y < LaneTop)
+				double LaneTop = -TNumericLimits<double>::Max();
+				if (Settings->bDataBelowExecLine)
+				{
+					const float WireY = ExecWireY(Node);
+					LaneTop = WireY >= 0.f ? WireY + Settings->DataLevelOffsetY : LaneTop;
+				}
+				if (const double* Reserved = ReservedTop.Find(Node))
+				{
+					LaneTop = FMath::Max(LaneTop, *Reserved); // keep clear the rows of wires that pass over this column
+				}
+				if (Data.Box.Min.Y < LaneTop)
 				{
 					Translate(Data, FVector2D(0.0, LaneTop - Data.Box.Min.Y));
 				}
+				DataOf.Add(Node, Data.Nodes);
 			}
 			Merge(Block, Data);
 
@@ -552,18 +561,145 @@ namespace
 			}
 		}
 
+		TMap<UEdGraphNode*, TArray<UEdGraphNode*>> DataOf; // exec node -> the data nodes placed in front of it
+		TMap<UEdGraphNode*, double> ReservedTop;           // exec node -> lowest top for its data block, from its own top
+
+		FBox2D RelativeBody(UEdGraphNode* Node)
+		{
+			return FBox2D(Pos[Node], Pos[Node] + Size(Node) - FVector2D(Settings->NodeMargin, Settings->NodeMargin * 0.5));
+		}
+
+		/**
+		 * Wire rows. A data wire that runs from one node of the chain past a column of data nodes to a later node should
+		 * stay on its source pin's row, so it can leave the pin straight. Counts the connected pins whose wires pass over
+		 * each data block and asks for that block to sit below all of their rows (RerouteLaneSpacing clear). Rows that
+		 * an exec node blocks anyway are not reserved: exec nodes stay on their exec line. Returns true if a block has
+		 * to move, so the chain is laid out again.
+		 */
+		bool ReserveWireRows(const FBlock& Block)
+		{
+			if (!CanReroute())
+			{
+				return false;
+			}
+			struct FRow
+			{
+				double Y;
+				double X0;
+				double X1;
+				UEdGraphNode* Source;
+				UEdGraphNode* Target;
+			};
+			const TSet<UEdGraphNode*> InBlock(Block.Nodes);
+			const double Clear = Settings->RerouteLaneSpacing;
+			TArray<FRow> Rows;
+			for (UEdGraphNode* Source : Block.Nodes)
+			{
+				for (UEdGraphPin* Pin : Source->Pins)
+				{
+					if (!IsShownPin(Pin) || Pin->Direction != EGPD_Output || IsExecPin(Pin))
+					{
+						continue;
+					}
+					for (UEdGraphPin* Link : Pin->LinkedTo)
+					{
+						UEdGraphNode* Target = Link ? Link->GetOwningNode() : nullptr;
+						if (!Target || Target == Source || !InBlock.Contains(Target))
+						{
+							continue;
+						}
+						const double Y = Pos[Source].Y + PinY(Source, Pin);
+						const double X0 = RelativeBody(Source).Max.X;
+						const double X1 = Pos[Target].X - Settings->RerouteOffsetX;
+						if (X1 - X0 < 16.0)
+						{
+							continue;
+						}
+						bool bBlocked = false;
+						for (UEdGraphNode* Other : Block.Nodes)
+						{
+							if (Other != Source && Other != Target && IsExecNode(Other))
+							{
+								const FBox2D Box = RelativeBody(Other);
+								bBlocked |= Box.Min.Y < Y && Box.Max.Y > Y && Box.Max.X > X0 && Box.Min.X < X1;
+							}
+						}
+						if (!bBlocked)
+						{
+							Rows.Add({Y, X0, X1, Source, Target});
+						}
+					}
+				}
+			}
+			Rows.Sort([](const FRow& A, const FRow& B) { return A.Y < B.Y; });
+
+			bool bChanged = false;
+			for (const TPair<UEdGraphNode*, TArray<UEdGraphNode*>>& Pair : DataOf)
+			{
+				UEdGraphNode* Owner = Pair.Key;
+				if (!InBlock.Contains(Owner) || Pair.Value.IsEmpty())
+				{
+					continue;
+				}
+				const TSet<UEdGraphNode*> InData(Pair.Value);
+				FBox2D Data(ForceInit);
+				for (UEdGraphNode* Node : Pair.Value)
+				{
+					Data += RelativeBody(Node);
+				}
+				const double Height = Data.GetSize().Y;
+				double Top = Data.Min.Y;
+				for (bool bMoved = true; bMoved;)
+				{
+					bMoved = false;
+					for (const FRow& Row : Rows)
+					{
+						if (Row.Target == Owner || InData.Contains(Row.Source) || InData.Contains(Row.Target))
+						{
+							continue; // wires into this block or its owner end here: they are not passing over
+						}
+						if (Row.X0 < Data.Min.X && Row.X1 > Data.Max.X && Row.Y > Top - Clear && Row.Y < Top + Height + Clear)
+						{
+							Top = Row.Y + Clear;
+							bMoved = true;
+						}
+					}
+				}
+				if (Top > Data.Min.Y + 0.5)
+				{
+					double& Reserved = ReservedTop.FindOrAdd(Owner, -TNumericLimits<double>::Max());
+					Reserved = FMath::Max(Reserved, Top - Pos[Owner].Y);
+					bChanged = true;
+				}
+			}
+			return bChanged;
+		}
+
 		FBlock LayoutChain(UEdGraphNode* Start)
 		{
 			if (!IsExecNode(Start))
 			{
 				return LayoutDataRoot(Start);
 			}
-			FBlock Block = LayoutExec(Start);
-			if (Settings->bMergeAwarePlacement)
+			for (int32 Pass = 0;; ++Pass)
 			{
-				FixMerges(Block);
+				FBlock Block = LayoutExec(Start);
+				if (Settings->bMergeAwarePlacement)
+				{
+					FixMerges(Block);
+				}
+				if (Pass == 3 || !ReserveWireRows(Block))
+				{
+					return Block;
+				}
+				for (UEdGraphNode* Node : Block.Nodes) // lay the chain out again with the reserved rows
+				{
+					Placed.Remove(Node);
+					Pos.Remove(Node);
+					SubtreeOf.Remove(Node);
+					DataOf.Remove(Node);
+				}
 			}
-			return Block;
 		}
 
 		// ---- chains ----
@@ -1100,37 +1236,270 @@ namespace
 			return Knot;
 		}
 
+		struct FObstacle
+		{
+			FBox2D Box;
+			const UEdGraphPin* From = nullptr; // reroute nodes: the output pin they belong to
+			bool bKnot = false;
+		};
+		struct FLane
+		{
+			double Y;
+			double X0;
+			double X1;
+			const UEdGraphPin* From;
+		};
+		struct FRoute
+		{
+			UEdGraphPin* From;
+			UEdGraphPin* To;
+			FVector2D Src;
+			FVector2D Dst;
+			bool bBackward;
+		};
+		TArray<FObstacle> Obstacles;
+		TArray<FLane> Lanes;
+		TMap<TPair<const UEdGraphPin*, int32>, UK2Node_Knot*> FirstKnots; // shared first reroute per output pin and lane
+
+		bool PathFree(const TArray<FVector2D>& Points, const UEdGraphPin* From) const
+		{
+			for (int32 Index = 1; Index < Points.Num(); ++Index)
+			{
+				for (const FObstacle& Obstacle : Obstacles)
+				{
+					if ((!Obstacle.From || Obstacle.From != From) && SegmentHitsBox(Points[Index - 1], Points[Index], Obstacle.Box))
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+
+		/** Room for a reroute node: its full 42x24 spacer clear of nodes, its dot clear of other reroute nodes. */
+		bool KnotFree(const FVector2D& Centre, const UEdGraphPin* From) const
+		{
+			const FVector2D Half(KnotWidth * 0.5 + 4.0, KnotHeight * 0.5 + 4.0);
+			const FBox2D Spacer(Centre - Half, Centre + Half);
+			const FBox2D Dot(Centre - FVector2D(7.0), Centre + FVector2D(7.0));
+			for (const FObstacle& Obstacle : Obstacles)
+			{
+				if ((!Obstacle.From || Obstacle.From != From) && (Obstacle.bKnot ? Dot : Spacer).Intersect(Obstacle.Box))
+				{
+					return false;
+				}
+			}
+			return true;
+		}
+
+		UK2Node_Knot* AddKnot(const FVector2D& Centre, const FRoute& Route, TArray<UK2Node_Knot*>& Added)
+		{
+			UK2Node_Knot* Knot = MakeKnot(Centre);
+			Added.Add(Knot);
+			Obstacles.Add({FBox2D(Centre - FVector2D(6.0), Centre + FVector2D(6.0)), Route.From, true});
+			const int32* Chain = ChainOf.Find(Route.From->GetOwningNode());
+			Chain = Chain ? Chain : ChainOf.Find(Route.To->GetOwningNode());
+			if (Chain && ChainMembers.IsValidIndex(*Chain))
+			{
+				ChainOf.Add(Knot, *Chain);
+				ChainMembers[*Chain].Add(Knot);
+			}
+			return Knot;
+		}
+
 		/**
-		 * A wire that runs backward, or whose straight line crosses another node, is routed along a horizontal lane:
-		 * source pin, reroute node RerouteOffsetX right of it, along the lane, reroute node RerouteOffsetX left of the
-		 * target pin, target pin. The lane is the free height nearest to both pins: level with one of them, or just
-		 * above or below a node in the way. Lanes keep RerouteLaneSpacing from nodes and from each other, except lanes
-		 * of the same output pin, which share their first reroute node and show as one wire splitting.
-		 * Short wires are routed first, so they get the nearest lanes.
+		 * Routes wires that leave one output pin along one shared horizontal lane, so they read as one wire that splits:
+		 * source pin, a reroute node RerouteOffsetX right of it (unless the lane is the source pin's own row), along the
+		 * lane, then for each target a reroute node RerouteOffsetX left of its pin. The lane is the free height nearest
+		 * to the pins, the source pin's row first. A single wire may also run backward: it then always gets both reroute
+		 * nodes and the lane passes above or below both ends. Returns false, and changes nothing, if no lane is free.
+		 */
+		bool TryRoute(TArray<FRoute>& Routes, TArray<UK2Node_Knot*>& Added)
+		{
+			Routes.Sort([](const FRoute& A, const FRoute& B) { return A.Dst.X < B.Dst.X; });
+			UEdGraphPin* From = Routes[0].From;
+			const FVector2D Src = Routes[0].Src;
+			const bool bSingle = Routes.Num() == 1;
+			const bool bBackward = bSingle && Routes[0].bBackward;
+			const double Gap = Settings->RerouteOffsetX;
+			const double Clear = Settings->RerouteLaneSpacing;
+
+			double XMin = Src.X;
+			double XMax = Src.X;
+			TArray<double> Candidates{Src.Y};
+			for (const FRoute& Route : Routes)
+			{
+				XMin = FMath::Min(XMin, Route.Dst.X);
+				XMax = FMath::Max(XMax, Route.Dst.X);
+				Candidates.Add(Route.Dst.Y);
+			}
+			XMin -= Gap + KnotWidth;
+			XMax += Gap + KnotWidth;
+			for (const FObstacle& Obstacle : Obstacles)
+			{
+				if (Obstacle.Box.Max.X > XMin && Obstacle.Box.Min.X < XMax)
+				{
+					const double Room = Obstacle.bKnot ? Clear : Clear + KnotHeight * 0.5;
+					Candidates.Add(Obstacle.Box.Min.Y - Room);
+					Candidates.Add(Obstacle.Box.Max.Y + Room);
+				}
+			}
+			for (const FLane& Lane : Lanes)
+			{
+				if (Lane.X1 > XMin && Lane.X0 < XMax)
+				{
+					Candidates.Add(Lane.From == From ? Lane.Y : Lane.Y - Clear);
+					Candidates.Add(Lane.Y + Clear);
+				}
+			}
+			auto Cost = [&Routes, &Src](double Y)
+			{
+				double Total = 0.5 * FMath::Abs(Y - Src.Y); // a lane on the source row is cheapest: the wire leaves straight
+				for (const FRoute& Route : Routes)
+				{
+					Total += FMath::Abs(Y - Route.Dst.Y);
+				}
+				return Total;
+			};
+			Algo::StableSort(Candidates, [&Cost](double A, double B)
+			{
+				const double CostA = Cost(A);
+				const double CostB = Cost(B);
+				return CostA != CostB ? CostA < CostB : A > B; // ties: below, where the data level is
+			});
+
+			for (const double Y : Candidates)
+			{
+				const bool bK1 = bBackward || FMath::Abs(Y - Src.Y) > 0.5;
+				FVector2D K1(Src.X + Gap, Y);
+				TArray<bool> HasK2;
+				TArray<FVector2D> K2s;
+				TArray<TArray<FVector2D>> Paths;
+				bool bOk = true;
+				for (const FRoute& Route : Routes)
+				{
+					bool bK2 = bBackward || FMath::Abs(Y - Route.Dst.Y) > 0.5;
+					const FVector2D K2(Route.Dst.X - Gap, Y);
+					if (!bK1 && !bK2)
+					{
+						bOk = false; // the straight wire, already known to need a route
+						break;
+					}
+					if (!bBackward && bK1 && bK2 && K2.X - K1.X < KnotWidth + 8.0)
+					{
+						if (!bSingle)
+						{
+							bOk = false;
+							break;
+						}
+						K1 = FVector2D((Src.X + Route.Dst.X) * 0.5, Y); // no room for two: one reroute halfway
+						bK2 = false;
+					}
+					HasK2.Add(bK2);
+					K2s.Add(K2);
+				}
+				if (!bOk)
+				{
+					continue;
+				}
+
+				double LaneX0 = bK1 ? K1.X : Src.X;
+				double LaneX1 = LaneX0;
+				for (int32 Index = 0; Index < Routes.Num(); ++Index)
+				{
+					TArray<FVector2D>& Path = Paths.AddDefaulted_GetRef();
+					Path.Add(Src);
+					if (bK1)
+					{
+						Path.Add(K1);
+					}
+					if (HasK2[Index])
+					{
+						Path.Add(K2s[Index]);
+					}
+					Path.Add(Routes[Index].Dst);
+					const double End = HasK2[Index] ? K2s[Index].X : Routes[Index].Dst.X;
+					LaneX0 = FMath::Min(LaneX0, End);
+					LaneX1 = FMath::Max(LaneX1, End);
+				}
+
+				for (const FLane& Lane : Lanes)
+				{
+					if (Lane.From != From && FMath::Abs(Lane.Y - Y) < Clear - 0.5 && Lane.X1 > LaneX0 && Lane.X0 < LaneX1)
+					{
+						bOk = false;
+						break;
+					}
+				}
+				const TPair<const UEdGraphPin*, int32> FirstKey(From, FMath::RoundToInt(Y));
+				UK2Node_Knot* Shared = bK1 ? FirstKnots.FindRef(FirstKey) : nullptr;
+				bOk = bOk && (!bK1 || Shared || KnotFree(K1, From));
+				for (int32 Index = 0; bOk && Index < Routes.Num(); ++Index)
+				{
+					bOk = (!HasK2[Index] || KnotFree(K2s[Index], From)) && PathFree(Paths[Index], From);
+				}
+				if (!bOk)
+				{
+					continue;
+				}
+
+				UEdGraphPin* Previous = From;
+				if (bK1)
+				{
+					if (!Shared)
+					{
+						Shared = AddKnot(K1, Routes[0], Added);
+						FirstKnots.Add(FirstKey, Shared);
+						From->GetOwningNode()->Modify();
+						From->MakeLinkTo(Shared->GetInputPin());
+					}
+					Previous = Shared->GetOutputPin();
+				}
+				TMap<int32, UK2Node_Knot*> KnotAtX; // two pins of one node share the reroute in front of them
+				for (int32 Index = 0; Index < Routes.Num(); ++Index)
+				{
+					const FRoute& Route = Routes[Index];
+					From->GetOwningNode()->Modify();
+					Route.To->GetOwningNode()->Modify();
+					From->BreakLinkTo(Route.To);
+					UEdGraphPin* Feed = Previous;
+					if (HasK2[Index])
+					{
+						const int32 Key = FMath::RoundToInt(K2s[Index].X);
+						UK2Node_Knot* Knot = KnotAtX.FindRef(Key);
+						if (!Knot)
+						{
+							Knot = AddKnot(K2s[Index], Route, Added);
+							KnotAtX.Add(Key, Knot);
+							Previous->MakeLinkTo(Knot->GetInputPin());
+							Previous = Knot->GetOutputPin(); // the lane goes on from here to the next target
+						}
+						Feed = Knot->GetOutputPin();
+					}
+					Feed->MakeLinkTo(Route.To);
+				}
+				Lanes.Add({Y, LaneX0, LaneX1, From});
+				return true;
+			}
+			return false;
+		}
+
+		/**
+		 * Wires that need a route: backward, through a node, or (Straighten Long Wires) long and not level. Wires from one
+		 * output pin are routed together on one lane when they all run forward, else one by one. Pins whose wires are
+		 * shortest go first, so they get the nearest lanes.
 		 */
 		void AddReroutes(TArray<UK2Node_Knot*>& Added)
 		{
-			struct FObstacle
-			{
-				FBox2D Box;
-				const UEdGraphPin* From = nullptr; // reroute nodes: the output pin they belong to
-			};
-			struct FLane
-			{
-				double Y;
-				double X0;
-				double X1;
-				const UEdGraphPin* From;
-			};
-
-			TArray<FObstacle> Obstacles;
+			Obstacles.Reset();
+			Lanes.Reset();
+			FirstKnots.Reset();
 			for (UEdGraphNode* Node : Domain)
 			{
-				Obstacles.Add({BodyBox(Node).ExpandBy(-2.0), nullptr});
+				Obstacles.Add({BodyBox(Node).ExpandBy(-2.0), nullptr, false});
 			}
 
-			TArray<TPair<UEdGraphPin*, UEdGraphPin*>> Wires;
-			TArray<double> Lengths;
+			TArray<FRoute> Routes;
 			for (UEdGraphNode* Node : Graph->Nodes)
 			{
 				if (!Node || !Domain.Contains(Node) || IsKnot(Node))
@@ -1154,174 +1523,47 @@ namespace
 						{
 							continue; // neither end was formatted: not ours to route
 						}
-						Wires.Emplace(Pin, Link);
-					}
-				}
-			}
-			TArray<int32> Order;
-			for (int32 Index = 0; Index < Wires.Num(); ++Index)
-			{
-				Order.Add(Index);
-				const FVector2D D = PinPoint(Wires[Index].Value) - PinPoint(Wires[Index].Key);
-				Lengths.Add(FMath::Abs(D.X) + FMath::Abs(D.Y));
-			}
-			Algo::StableSort(Order, [&Lengths](int32 A, int32 B) { return Lengths[A] < Lengths[B]; });
-
-			const double Gap = Settings->RerouteOffsetX;
-			const double Clear = Settings->RerouteLaneSpacing;
-			const FVector2D HalfKnot(KnotWidth * 0.5, KnotHeight * 0.5);
-			TArray<FLane> Lanes;
-			TMap<TPair<const UEdGraphPin*, int32>, UK2Node_Knot*> FirstKnots;
-
-			auto PathFree = [&Obstacles](const TArray<FVector2D>& Points, const UEdGraphPin* From)
-			{
-				for (int32 Index = 1; Index < Points.Num(); ++Index)
-				{
-					for (const FObstacle& Obstacle : Obstacles)
-					{
-						if ((!Obstacle.From || Obstacle.From != From) && SegmentHitsBox(Points[Index - 1], Points[Index], Obstacle.Box))
+						FRoute Route{Pin, Link, PinPoint(Pin), PinPoint(Link), false};
+						Route.bBackward = Route.Dst.X - Route.Src.X < 16.0;
+						const bool bLong = Settings->bStraightenLongWires && Route.Dst.X - Route.Src.X > Settings->LongWireLength
+							&& FMath::Abs(Route.Dst.Y - Route.Src.Y) > 2.0;
+						if (Route.bBackward || bLong || !PathFree({Route.Src, Route.Dst}, nullptr))
 						{
-							return false;
+							Routes.Add(Route);
 						}
 					}
 				}
-				return true;
-			};
-			auto KnotFree = [&Obstacles, &HalfKnot](const FVector2D& Centre, const UEdGraphPin* From)
+			}
+			Algo::StableSort(Routes, [](const FRoute& A, const FRoute& B)
 			{
-				const FBox2D Box(Centre - HalfKnot - FVector2D(4.0), Centre + HalfKnot + FVector2D(4.0));
-				for (const FObstacle& Obstacle : Obstacles)
-				{
-					if ((!Obstacle.From || Obstacle.From != From) && Box.Intersect(Obstacle.Box))
-					{
-						return false;
-					}
-				}
-				return true;
-			};
+				return FMath::Abs(A.Dst.X - A.Src.X) + FMath::Abs(A.Dst.Y - A.Src.Y) < FMath::Abs(B.Dst.X - B.Src.X) + FMath::Abs(B.Dst.Y - B.Src.Y);
+			});
 
-			for (const int32 WireIndex : Order)
+			TArray<TArray<FRoute>> Groups;
+			TMap<UEdGraphPin*, int32> GroupOf;
+			for (const FRoute& Route : Routes)
 			{
-				UEdGraphPin* From = Wires[WireIndex].Key;
-				UEdGraphPin* To = Wires[WireIndex].Value;
-				const FVector2D Src = PinPoint(From);
-				const FVector2D Dst = PinPoint(To);
-				const bool bBackward = Dst.X - Src.X < 16.0;
-				if (!bBackward && PathFree({Src, Dst}, nullptr))
+				if (const int32* Index = GroupOf.Find(Route.From))
+				{
+					Groups[*Index].Add(Route);
+				}
+				else
+				{
+					GroupOf.Add(Route.From, Groups.Num());
+					Groups.Add({Route});
+				}
+			}
+			for (TArray<FRoute>& Group : Groups)
+			{
+				const bool bAllForward = !Group.ContainsByPredicate([](const FRoute& Route) { return Route.bBackward; });
+				if (Group.Num() > 1 && bAllForward && TryRoute(Group, Added))
 				{
 					continue;
 				}
-
-				const double XMin = FMath::Min(Src.X, Dst.X) - Gap - KnotWidth;
-				const double XMax = FMath::Max(Src.X, Dst.X) + Gap + KnotWidth;
-				TArray<double> Candidates{Src.Y, Dst.Y};
-				for (const FObstacle& Obstacle : Obstacles)
+				for (const FRoute& Route : Group)
 				{
-					if (Obstacle.Box.Max.X > XMin && Obstacle.Box.Min.X < XMax)
-					{
-						Candidates.Add(Obstacle.Box.Min.Y - Clear - HalfKnot.Y);
-						Candidates.Add(Obstacle.Box.Max.Y + Clear + HalfKnot.Y);
-					}
-				}
-				for (const FLane& Lane : Lanes)
-				{
-					if (Lane.X1 > XMin && Lane.X0 < XMax)
-					{
-						Candidates.Add(Lane.From == From ? Lane.Y : Lane.Y - Clear);
-						Candidates.Add(Lane.Y + Clear);
-					}
-				}
-				Algo::StableSort(Candidates, [&Src, &Dst](double A, double B)
-				{
-					const double CostA = FMath::Abs(A - Src.Y) + FMath::Abs(A - Dst.Y);
-					const double CostB = FMath::Abs(B - Src.Y) + FMath::Abs(B - Dst.Y);
-					return CostA != CostB ? CostA < CostB : A > B; // ties: below, where the data level is
-				});
-
-				for (const double Y : Candidates)
-				{
-					bool bK1 = bBackward || FMath::Abs(Y - Src.Y) > 0.5;
-					bool bK2 = bBackward || FMath::Abs(Y - Dst.Y) > 0.5;
-					if (!bK1 && !bK2)
-					{
-						continue; // the straight wire, already known to be blocked
-					}
-					FVector2D K1(Src.X + Gap, Y);
-					const FVector2D K2(Dst.X - Gap, Y);
-					if (!bBackward && bK1 && bK2 && K2.X - K1.X < KnotWidth + 8.0)
-					{
-						K1 = FVector2D((Src.X + Dst.X) * 0.5, Y); // no room for two: one reroute halfway
-						bK2 = false;
-					}
-
-					TArray<FVector2D> Points{Src};
-					if (bK1)
-					{
-						Points.Add(K1);
-					}
-					if (bK2)
-					{
-						Points.Add(K2);
-					}
-					Points.Add(Dst);
-
-					const double LaneX0 = FMath::Min(bK1 ? K1.X : Src.X, bK2 ? K2.X : Dst.X);
-					const double LaneX1 = FMath::Max(bK1 ? K1.X : Src.X, bK2 ? K2.X : Dst.X);
-					bool bOk = true;
-					for (const FLane& Lane : Lanes)
-					{
-						if (Lane.From != From && FMath::Abs(Lane.Y - Y) < Clear - 0.5 && Lane.X1 > LaneX0 && Lane.X0 < LaneX1)
-						{
-							bOk = false;
-							break;
-						}
-					}
-					const TPair<const UEdGraphPin*, int32> FirstKey(From, FMath::RoundToInt(Y));
-					UK2Node_Knot* const* Shared = bK1 ? FirstKnots.Find(FirstKey) : nullptr;
-					bOk = bOk && (!bK1 || Shared || KnotFree(K1, From)) && (!bK2 || KnotFree(K2, From)) && PathFree(Points, From);
-					if (!bOk)
-					{
-						continue;
-					}
-
-					From->GetOwningNode()->Modify();
-					To->GetOwningNode()->Modify();
-					From->BreakLinkTo(To);
-					UEdGraphPin* Previous = From;
-					auto AddKnot = [&](const FVector2D& Centre)
-					{
-						UK2Node_Knot* Knot = MakeKnot(Centre);
-						Added.Add(Knot);
-						Obstacles.Add({FBox2D(Centre - HalfKnot, Centre + HalfKnot), From});
-						const int32* Chain = ChainOf.Find(From->GetOwningNode());
-						Chain = Chain ? Chain : ChainOf.Find(To->GetOwningNode());
-						if (Chain && ChainMembers.IsValidIndex(*Chain))
-						{
-							ChainOf.Add(Knot, *Chain);
-							ChainMembers[*Chain].Add(Knot);
-						}
-						return Knot;
-					};
-					if (bK1)
-					{
-						UK2Node_Knot* First = Shared ? *Shared : nullptr;
-						if (!First)
-						{
-							First = AddKnot(K1);
-							FirstKnots.Add(FirstKey, First);
-							Previous->MakeLinkTo(First->GetInputPin());
-						}
-						Previous = First->GetOutputPin();
-					}
-					if (bK2)
-					{
-						UK2Node_Knot* Last = AddKnot(K2);
-						Previous->MakeLinkTo(Last->GetInputPin());
-						Previous = Last->GetOutputPin();
-					}
-					Previous->MakeLinkTo(To);
-					Lanes.Add({Y, LaneX0, LaneX1, From});
-					break;
+					TArray<FRoute> One{Route};
+					TryRoute(One, Added);
 				}
 			}
 
